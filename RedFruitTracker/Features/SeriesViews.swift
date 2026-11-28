@@ -1812,7 +1812,7 @@ private struct ReviewEditor: View {
 
     @State private var draftBuffer: TextDraftBuffer
     @State private var commitTask: Task<Void, Never>?
-    @FocusState private var isFocused: Bool
+    @State private var isFocused = false
 
     init(
         initialText: String,
@@ -1832,28 +1832,29 @@ private struct ReviewEditor: View {
     }
 
     var body: some View {
-        TextField(
-            "",
+        ReviewTextView(
             text: $draftBuffer.draft,
-            prompt: Text(placeholder).foregroundColor(usesDarkAppearance ? Color.white.opacity(0.92) : Color.secondary),
-            axis: .vertical
+            isFocused: $isFocused,
+            usesDarkAppearance: usesDarkAppearance,
+            accessibilityIdentifier: accessibilityIdentifier
         )
-            .font(.system(.body, design: .rounded))
-            .lineLimit(5...)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .foregroundStyle(usesDarkAppearance ? Color.white : Color.primary)
-            .tint(usesDarkAppearance ? DetailTheme.accent : Color.accentColor)
-            .focused($isFocused)
-            .accessibilityIdentifier(accessibilityIdentifier)
-            .background(usesDarkAppearance ? Color.white.opacity(0.12) : Color(uiColor: .tertiarySystemGroupedBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(usesDarkAppearance ? Color.white.opacity(0.28) : Color(uiColor: .separator), lineWidth: 0.5)
+        .overlay(alignment: .topLeading) {
+            if draftBuffer.draft.isEmpty {
+                Text(placeholder)
+                    .font(.system(.body, design: .rounded))
+                    .foregroundStyle(usesDarkAppearance ? Color.white.opacity(0.92) : Color.secondary)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 13)
+                    .allowsHitTesting(false)
             }
+        }
+        .frame(maxWidth: .infinity)
+        .background(usesDarkAppearance ? Color.white.opacity(0.12) : Color(uiColor: .tertiarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(usesDarkAppearance ? Color.white.opacity(0.28) : Color(uiColor: .separator), lineWidth: 0.5)
+        }
         .onChange(of: draftBuffer.draft) { _, _ in
             scheduleCommit()
         }
@@ -1881,6 +1882,84 @@ private struct ReviewEditor: View {
         commitTask = nil
         guard let value = draftBuffer.commit() else { return }
         onCommit(value)
+    }
+}
+
+private struct ReviewTextView: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var isFocused: Bool
+    let usesDarkAppearance: Bool
+    let accessibilityIdentifier: String
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> UITextView {
+        let textView = UITextView()
+        textView.delegate = context.coordinator
+        textView.text = text
+        textView.font = .preferredFont(forTextStyle: .body)
+        textView.adjustsFontForContentSizeCategory = true
+        textView.textColor = usesDarkAppearance ? .white : .label
+        textView.tintColor = UIColor(DetailTheme.accent)
+        textView.backgroundColor = .clear
+        textView.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        textView.textContainer.lineFragmentPadding = 0
+        textView.contentInsetAdjustmentBehavior = .never
+        textView.isScrollEnabled = true
+        textView.keyboardAppearance = usesDarkAppearance ? .dark : .default
+        textView.accessibilityIdentifier = accessibilityIdentifier
+        return textView
+    }
+
+    func updateUIView(_ textView: UITextView, context: Context) {
+        context.coordinator.parent = self
+        textView.textColor = usesDarkAppearance ? .white : .label
+        textView.keyboardAppearance = usesDarkAppearance ? .dark : .default
+
+        if textView.text != text {
+            let selection = textView.selectedRange
+            textView.text = text
+            let length = (text as NSString).length
+            let location = min(selection.location, length)
+            let rangeLength = min(selection.length, length - location)
+            textView.selectedRange = NSRange(location: location, length: rangeLength)
+        }
+
+        if isFocused && !textView.isFirstResponder {
+            textView.becomeFirstResponder()
+        } else if !isFocused && textView.isFirstResponder {
+            textView.resignFirstResponder()
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        guard let width = proposal.width else { return nil }
+        let measured = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        let minimumHeight = uiView.font!.lineHeight * 5 + uiView.textContainerInset.top + uiView.textContainerInset.bottom
+        return CGSize(width: width, height: min(max(measured.height, minimumHeight), 320))
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: ReviewTextView
+
+        init(_ parent: ReviewTextView) {
+            self.parent = parent
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            guard parent.text != textView.text else { return }
+            parent.text = textView.text
+        }
+
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            parent.isFocused = true
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            parent.isFocused = false
+        }
     }
 }
 

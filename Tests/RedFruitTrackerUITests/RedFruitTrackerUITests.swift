@@ -380,7 +380,7 @@ final class RedFruitTrackerUITests: XCTestCase {
         XCTAssertTrue(card.waitForExistence(timeout: 5))
         card.tap()
 
-        let review = app.textFields["personal-review-input"]
+        let review = app.textViews["personal-review-input"]
         XCTAssertTrue(review.waitForExistence(timeout: 5))
         XCTAssertGreaterThanOrEqual(review.frame.height, 100)
     }
