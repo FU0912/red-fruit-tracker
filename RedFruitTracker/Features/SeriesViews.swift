@@ -24,7 +24,6 @@ struct SeriesDetailView: View {
     @State private var notice: String?
     @State private var personalSaveError: String?
     @State private var pendingBrowserFallbackURL: URL?
-    @State private var reviewFocusGeneration = 0
     @State private var isShowingSeriesEdit = false
     @State private var isShowingRelatedSeriesAdd = false
 
@@ -55,16 +54,14 @@ struct SeriesDetailView: View {
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
+        GeometryReader { _ in
             ScrollView {
                 VStack(alignment: .leading, spacing: AppLayout.sectionSpacing) {
                     detailHeader
                     introSection
                     relatedWorksSection
                     relatedScreenshotSection
-                    personalSection {
-                        reviewFocusGeneration += 1
-                    }
+                    personalSection()
                 }
                 .padding(.horizontal, AppLayout.pageInset)
                 .padding(.top, 12)
@@ -73,12 +70,6 @@ struct SeriesDetailView: View {
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.interactively)
         .background(DetailTheme.background.ignoresSafeArea())
-        .onChange(of: reviewFocusGeneration) { _, _ in
-            Task { @MainActor in
-                await Task.yield()
-                proxy.scrollTo("personal-review-input", anchor: .center)
-            }
-        }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
@@ -142,7 +133,6 @@ struct SeriesDetailView: View {
         .onDisappear { flushPersonalChanges() }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { flushPersonalChanges() }
-        }
         }
     }
 
@@ -506,7 +496,7 @@ struct SeriesDetailView: View {
         }
     }
 
-    private func personalSection(onReviewInteraction: @escaping () -> Void) -> some View {
+    private func personalSection() -> some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionTitle(title: "我的评分与点评", symbol: "number.circle")
                 .foregroundStyle(.white)
@@ -608,7 +598,6 @@ struct SeriesDetailView: View {
                     placeholder: "写下整部漫剧的感受",
                     usesDarkAppearance: true,
                     accessibilityIdentifier: "personal-review-input",
-                    onInteraction: onReviewInteraction,
                     onCommit: { value in
                         commitPersonalReview(value, for: personalRecord)
                     }
@@ -1486,104 +1475,106 @@ struct SeasonDetailView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(season.title.isEmpty ? "第\(season.seasonNumber)季" : season.title)
-                        .font(.title2.weight(.bold))
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text("\(episodes.filter(\.isWatched).count)/\(max(season.episodeCount, episodes.map(\.episodeNumber).max() ?? episodes.count)) 集已看")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+        GeometryReader { _ in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(season.title.isEmpty ? "第\(season.seasonNumber)季" : season.title)
+                            .font(.title2.weight(.bold))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("\(episodes.filter(\.isWatched).count)/\(max(season.episodeCount, episodes.map(\.episodeNumber).max() ?? episodes.count)) 集已看")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
 
-                    if let sourceURL = season.sourceURL ?? series.sourceURL,
-                       let url = URL(string: sourceURL) {
+                        if let sourceURL = season.sourceURL ?? series.sourceURL,
+                           let url = URL(string: sourceURL) {
+                            Button {
+                                openURL(url)
+                            } label: {
+                                Label("打开本季链接", systemImage: "arrow.up.right.square")
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        SectionTitle(title: "观看进度", symbol: "bookmark")
+                        EpisodeProgressControl(series: series, season: season)
                         Button {
-                            openURL(url)
+                            isShowingAddEpisode = true
                         } label: {
-                            Label("打开本季链接", systemImage: "arrow.up.right.square")
+                            Label("补录一集链接", systemImage: "link.badge.plus")
                         }
                         .buttonStyle(.bordered)
                     }
-                }
+                    .padding(AppLayout.pageInset)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-                VStack(alignment: .leading, spacing: 12) {
-                    SectionTitle(title: "观看进度", symbol: "bookmark")
-                    EpisodeProgressControl(series: series, season: season)
-                    Button {
-                        isShowingAddEpisode = true
-                    } label: {
-                        Label("补录一集链接", systemImage: "link.badge.plus")
+                    seasonRatingSection()
+
+                    if !episodes.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            SectionTitle(title: "已录入集资料", symbol: "list.number")
+                            Text("已录入 \(episodes.count) 集资料，页面不展开逐集列表。需要记录当前位置时，在上方输入当前集数即可。")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
-                    .buttonStyle(.bordered)
                 }
                 .padding(AppLayout.pageInset)
-                .background(Color(uiColor: .secondarySystemGroupedBackground))
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-
-                seasonRatingSection
-
-                if !episodes.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        SectionTitle(title: "已录入集资料", symbol: "list.number")
-                        Text("已录入 \(episodes.count) 集资料，页面不展开逐集列表。需要记录当前位置时，在上方输入当前集数即可。")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+            }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationTitle("第\(season.seasonNumber)季")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        isShowingEdit = true
+                    } label: {
+                        Label("编辑本季", systemImage: "pencil")
                     }
                 }
-            }
-            .padding(AppLayout.pageInset)
-        }
-        .background(Color(uiColor: .systemGroupedBackground))
-        .navigationTitle("第\(season.seasonNumber)季")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    isShowingEdit = true
-                } label: {
-                    Label("编辑本季", systemImage: "pencil")
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成") {
+                        UIApplication.shared.sendAction(
+                            #selector(UIResponder.resignFirstResponder),
+                            to: nil,
+                            from: nil,
+                            for: nil
+                        )
+                    }
+                    .accessibilityIdentifier("season-keyboard-done")
                 }
             }
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("完成") {
-                    UIApplication.shared.sendAction(
-                        #selector(UIResponder.resignFirstResponder),
-                        to: nil,
-                        from: nil,
-                        for: nil
-                    )
-                }
-                .accessibilityIdentifier("season-keyboard-done")
+            .sheet(isPresented: $isShowingEdit) {
+                EditSeasonView(season: season)
             }
-        }
-        .sheet(isPresented: $isShowingEdit) {
-            EditSeasonView(season: season)
-        }
-        .sheet(isPresented: $isShowingAddEpisode) {
-            AddEpisodeView(
-                seriesID: series.sourceSeriesID,
-                seasonNumber: season.seasonNumber,
-                suggestedNumber: (episodes.map(\.episodeNumber).max() ?? season.episodeCount) + 1
-            )
-        }
-        .alert("提示", isPresented: Binding(
-            get: { notice != nil },
-            set: { if !$0 { notice = nil } }
-        )) {
-            Button("好", role: .cancel) { notice = nil }
-        } message: {
-            Text(notice ?? "")
-        }
-        .onDisappear { flushSeasonChanges() }
-        .onChange(of: scenePhase) { _, phase in
-            if phase != .active { flushSeasonChanges() }
+            .sheet(isPresented: $isShowingAddEpisode) {
+                AddEpisodeView(
+                    seriesID: series.sourceSeriesID,
+                    seasonNumber: season.seasonNumber,
+                    suggestedNumber: (episodes.map(\.episodeNumber).max() ?? season.episodeCount) + 1
+                )
+            }
+            .alert("提示", isPresented: Binding(
+                get: { notice != nil },
+                set: { if !$0 { notice = nil } }
+            )) {
+                Button("好", role: .cancel) { notice = nil }
+            } message: {
+                Text(notice ?? "")
+            }
+            .onDisappear { flushSeasonChanges() }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { flushSeasonChanges() }
+            }
         }
     }
 
-    private var seasonRatingSection: some View {
+    private func seasonRatingSection() -> some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionTitle(title: "本季评分与点评", symbol: "number.circle")
             RatingScorePicker(initialRating: season.myRating) { value in
@@ -1807,7 +1798,6 @@ private struct ReviewEditor: View {
     let placeholder: String
     let accessibilityIdentifier: String
     var usesDarkAppearance = false
-    var onInteraction: () -> Void = {}
     let onCommit: (String) -> Void
 
     @State private var draftBuffer: TextDraftBuffer
@@ -1819,14 +1809,12 @@ private struct ReviewEditor: View {
         placeholder: String,
         usesDarkAppearance: Bool = false,
         accessibilityIdentifier: String = "review-input",
-        onInteraction: @escaping () -> Void = {},
         onCommit: @escaping (String) -> Void
     ) {
         self.initialText = initialText
         self.placeholder = placeholder
         self.usesDarkAppearance = usesDarkAppearance
         self.accessibilityIdentifier = accessibilityIdentifier
-        self.onInteraction = onInteraction
         self.onCommit = onCommit
         _draftBuffer = State(initialValue: TextDraftBuffer(initialText))
     }
@@ -1863,7 +1851,6 @@ private struct ReviewEditor: View {
             draftBuffer.reset(to: value)
         }
         .onChange(of: isFocused) { wasFocused, focused in
-            if focused { onInteraction() }
             if wasFocused && !focused { commitDraft() }
         }
         .onDisappear { commitDraft() }
@@ -1907,14 +1894,16 @@ private struct ReviewTextView: UIViewRepresentable {
         textView.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         textView.textContainer.lineFragmentPadding = 0
         textView.contentInsetAdjustmentBehavior = .never
-        textView.isScrollEnabled = true
+        textView.isScrollEnabled = false
         textView.keyboardAppearance = usesDarkAppearance ? .dark : .default
         textView.accessibilityIdentifier = accessibilityIdentifier
+        context.coordinator.textView = textView
         return textView
     }
 
     func updateUIView(_ textView: UITextView, context: Context) {
         context.coordinator.parent = self
+        context.coordinator.textView = textView
         textView.textColor = usesDarkAppearance ? .white : .label
         textView.keyboardAppearance = usesDarkAppearance ? .dark : .default
 
@@ -1938,14 +1927,35 @@ private struct ReviewTextView: UIViewRepresentable {
         guard let width = proposal.width else { return nil }
         let measured = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
         let minimumHeight = uiView.font!.lineHeight * 5 + uiView.textContainerInset.top + uiView.textContainerInset.bottom
-        return CGSize(width: width, height: min(max(measured.height, minimumHeight), 320))
+        return CGSize(width: width, height: max(measured.height, minimumHeight))
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: ReviewTextView
+        weak var textView: UITextView?
+        private var keyboardObserver: NSObjectProtocol?
+        private var keyboardFrameInScreen: CGRect?
 
         init(_ parent: ReviewTextView) {
             self.parent = parent
+            super.init()
+            keyboardObserver = NotificationCenter.default.addObserver(
+                forName: UIResponder.keyboardDidChangeFrameNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                guard let self,
+                      let textView = self.textView,
+                      textView.isFirstResponder else { return }
+                self.keyboardFrameInScreen = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+                self.scrollCaretIntoView(textView)
+            }
+        }
+
+        deinit {
+            if let keyboardObserver {
+                NotificationCenter.default.removeObserver(keyboardObserver)
+            }
         }
 
         func textViewDidChange(_ textView: UITextView) {
@@ -1953,12 +1963,71 @@ private struct ReviewTextView: UIViewRepresentable {
             parent.text = textView.text
         }
 
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            guard textView.isFirstResponder else { return }
+            DispatchQueue.main.async { [weak self, weak textView] in
+                guard let self, let textView else { return }
+                self.scrollCaretIntoView(textView)
+            }
+        }
+
         func textViewDidBeginEditing(_ textView: UITextView) {
             parent.isFocused = true
+            DispatchQueue.main.async { [weak self, weak textView] in
+                guard let self, let textView else { return }
+                self.scrollCaretIntoView(textView)
+            }
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
             parent.isFocused = false
+        }
+
+        private func scrollCaretIntoView(_ textView: UITextView) {
+            guard let selection = textView.selectedTextRange,
+                  let scrollView = parentScrollView(for: textView) else { return }
+
+            let caretRect = textView.convert(textView.caretRect(for: selection.start), to: scrollView)
+            var visibleRect = scrollView.bounds.inset(by: scrollView.adjustedContentInset)
+
+            if let keyboardFrame = keyboardFrameInScreen,
+               let window = scrollView.window {
+                let keyboardFrameInWindow = window.convert(keyboardFrame, from: nil)
+                let keyboardTop = scrollView.convert(
+                    CGPoint(x: 0, y: keyboardFrameInWindow.minY),
+                    from: window
+                ).y
+                visibleRect.size.height = max(0, min(visibleRect.maxY, keyboardTop) - visibleRect.minY)
+            }
+
+            let margin: CGFloat = 32
+            var offset = scrollView.contentOffset
+            if caretRect.minY < visibleRect.minY + margin {
+                offset.y -= visibleRect.minY + margin - caretRect.minY
+            } else if caretRect.maxY > visibleRect.maxY - margin {
+                offset.y += caretRect.maxY - visibleRect.maxY + margin
+            } else {
+                return
+            }
+
+            let minimumOffset = -scrollView.adjustedContentInset.top
+            let maximumOffset = max(
+                minimumOffset,
+                scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom
+            )
+            offset.y = min(max(offset.y, minimumOffset), maximumOffset)
+            scrollView.setContentOffset(offset, animated: false)
+        }
+
+        private func parentScrollView(for textView: UITextView) -> UIScrollView? {
+            var view = textView.superview
+            while let currentView = view {
+                if let scrollView = currentView as? UIScrollView {
+                    return scrollView
+                }
+                view = currentView.superview
+            }
+            return nil
         }
     }
 }
