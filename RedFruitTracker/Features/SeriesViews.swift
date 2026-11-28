@@ -54,19 +54,18 @@ struct SeriesDetailView: View {
     }
 
     var body: some View {
-        GeometryReader { _ in
-            ScrollView {
-                VStack(alignment: .leading, spacing: AppLayout.sectionSpacing) {
-                    detailHeader
-                    introSection
-                    relatedWorksSection
-                    relatedScreenshotSection
-                    personalSection()
-                }
-                .padding(.horizontal, AppLayout.pageInset)
-                .padding(.top, 12)
-                .padding(.bottom, 24)
+        ScrollView {
+            VStack(alignment: .leading, spacing: AppLayout.sectionSpacing) {
+                detailHeader
+                introSection
+                relatedWorksSection
+                relatedScreenshotSection
+                personalSection()
             }
+            .padding(.horizontal, AppLayout.pageInset)
+            .padding(.top, 12)
+            .padding(.bottom, 24)
+        }
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.interactively)
         .background(DetailTheme.background.ignoresSafeArea())
@@ -1475,60 +1474,59 @@ struct SeasonDetailView: View {
     }
 
     var body: some View {
-        GeometryReader { _ in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(season.title.isEmpty ? "第\(season.seasonNumber)季" : season.title)
-                            .font(.title2.weight(.bold))
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text("\(episodes.filter(\.isWatched).count)/\(max(season.episodeCount, episodes.map(\.episodeNumber).max() ?? episodes.count)) 集已看")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(season.title.isEmpty ? "第\(season.seasonNumber)季" : season.title)
+                        .font(.title2.weight(.bold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("\(episodes.filter(\.isWatched).count)/\(max(season.episodeCount, episodes.map(\.episodeNumber).max() ?? episodes.count)) 集已看")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
 
-                        if let sourceURL = season.sourceURL ?? series.sourceURL,
-                           let url = URL(string: sourceURL) {
-                            Button {
-                                openURL(url)
-                            } label: {
-                                Label("打开本季链接", systemImage: "arrow.up.right.square")
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 12) {
-                        SectionTitle(title: "观看进度", symbol: "bookmark")
-                        EpisodeProgressControl(series: series, season: season)
+                    if let sourceURL = season.sourceURL ?? series.sourceURL,
+                       let url = URL(string: sourceURL) {
                         Button {
-                            isShowingAddEpisode = true
+                            openURL(url)
                         } label: {
-                            Label("补录一集链接", systemImage: "link.badge.plus")
+                            Label("打开本季链接", systemImage: "arrow.up.right.square")
                         }
                         .buttonStyle(.bordered)
                     }
-                    .padding(AppLayout.pageInset)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground))
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
 
-                    seasonRatingSection()
-
-                    if !episodes.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            SectionTitle(title: "已录入集资料", symbol: "list.number")
-                            Text("已录入 \(episodes.count) 集资料，页面不展开逐集列表。需要记录当前位置时，在上方输入当前集数即可。")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+                VStack(alignment: .leading, spacing: 12) {
+                    SectionTitle(title: "观看进度", symbol: "bookmark")
+                    EpisodeProgressControl(series: series, season: season)
+                    Button {
+                        isShowingAddEpisode = true
+                    } label: {
+                        Label("补录一集链接", systemImage: "link.badge.plus")
                     }
+                    .buttonStyle(.bordered)
                 }
                 .padding(AppLayout.pageInset)
+                .background(Color(uiColor: .secondarySystemGroupedBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                seasonRatingSection()
+
+                if !episodes.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        SectionTitle(title: "已录入集资料", symbol: "list.number")
+                        Text("已录入 \(episodes.count) 集资料，页面不展开逐集列表。需要记录当前位置时，在上方输入当前集数即可。")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
-            .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("第\(season.seasonNumber)季")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
+            .padding(AppLayout.pageInset)
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("第\(season.seasonNumber)季")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         isShowingEdit = true
@@ -1571,7 +1569,6 @@ struct SeasonDetailView: View {
             .onChange(of: scenePhase) { _, phase in
                 if phase != .active { flushSeasonChanges() }
             }
-        }
     }
 
     private func seasonRatingSection() -> some View {
