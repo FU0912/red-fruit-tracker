@@ -96,6 +96,18 @@ struct SeriesDetailView: View {
                 .accessibilityLabel("编辑作品")
                 .accessibilityIdentifier("edit-series-button")
             }
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完成") {
+                    UIApplication.shared.sendAction(
+                        #selector(UIResponder.resignFirstResponder),
+                        to: nil,
+                        from: nil,
+                        for: nil
+                    )
+                }
+                .accessibilityIdentifier("detail-keyboard-done")
+            }
         }
         .sheet(isPresented: $isShowingSeriesEdit) {
             EditSeriesView(series: series)
@@ -1534,6 +1546,18 @@ struct SeasonDetailView: View {
                     Label("编辑本季", systemImage: "pencil")
                 }
             }
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完成") {
+                    UIApplication.shared.sendAction(
+                        #selector(UIResponder.resignFirstResponder),
+                        to: nil,
+                        from: nil,
+                        for: nil
+                    )
+                }
+                .accessibilityIdentifier("season-keyboard-done")
+            }
         }
         .sheet(isPresented: $isShowingEdit) {
             EditSeasonView(season: season)
@@ -1831,7 +1855,6 @@ private struct ReviewEditor: View {
                     .strokeBorder(usesDarkAppearance ? Color.white.opacity(0.28) : Color(uiColor: .separator), lineWidth: 0.5)
             }
         .onChange(of: draftBuffer.draft) { _, _ in
-            onInteraction()
             scheduleCommit()
         }
         .onChange(of: initialText) { _, value in
@@ -1934,15 +1957,6 @@ private struct RatingScorePicker: View {
         }
         .onChange(of: isFocused) { wasFocused, focused in
             if wasFocused && !focused { commitDraft() }
-        }
-        .toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("完成") {
-                    commitDraft()
-                    isFocused = false
-                }
-            }
         }
     }
 
