@@ -1,5 +1,6 @@
 import Foundation
 import Charts
+import CryptoKit
 import ImageIO
 import SwiftData
 import SwiftUI
@@ -14,6 +15,8 @@ struct RootView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("redFruitTracker.lastFileBackupTimestamp") private var lastFileBackupTimestamp = 0.0
+    @AppStorage(AutomaticFileBackupService.statusKey) private var automaticBackupStatus = "尚未设置备份目录"
+    @AppStorage("redFruitTracker.automaticFileBackupFailureAcknowledged") private var acknowledgedAutomaticBackupFailure = ""
 
     @State private var selectedTab = 0
     @State private var isShowingAdd = false
@@ -23,7 +26,9 @@ struct RootView: View {
     @State private var isExportingBackup = false
     @State private var isCreatingBackup = false
     @State private var isImportingBackup = false
-    @State private var isSelectingAutoBackupFolder = false
+    @State private var isShowingAutoBackupSettings = false
+    @State private var backupSuccessMessage: String?
+    @State private var backupSuccessTask: Task<Void, Never>?
     @State private var clipboardFeedback: String?
     @State private var clipboardImportURL: URL?
     @State private var clipboardImportStatus = ""
@@ -52,7 +57,7 @@ struct RootView: View {
                 onImportFromClipboard: importClipboardShare,
                 onExportBackup: exportBackup,
                 onImportBackup: { isImportingBackup = true },
-                onChooseAutoBackupFolder: { isSelectingAutoBackupFolder = true }
+                onChooseAutoBackupFolder: { isShowingAutoBackupSettings = true }
             )
             .tabItem {
                 Label("书架", systemImage: "books.vertical.fill")
@@ -72,6 +77,29 @@ struct RootView: View {
         .overlay {
             clipboardImportOverlay
         }
+        .overlay(alignment: .top) {
+            if let backupSuccessMessage {
+                HStack(spacing: 9) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text(backupSuccessMessage)
+                        .font(.subheadline.weight(.semibold))
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(.regularMaterial, in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(.quaternary, lineWidth: 0.5)
+                }
+                .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+                .padding(.horizontal, 20)
+                .padding(.top, 12)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .zIndex(20)
+                .accessibilityIdentifier("backup-success-toast")
+            }
+        }
         .sheet(isPresented: $isShowingAdd, onDismiss: refreshPendingShare) {
             AddSeriesView(initialURL: pendingShareURL, autoSaveInitialURL: presentedShareURL != nil) {
                 if let pendingShareURL {
@@ -85,6 +113,7 @@ struct RootView: View {
             schedulePendingShareRetry()
             AutomaticFileBackupService.scheduleNextRun()
             AutomaticFileBackupService.runIfDue(context: modelContext)
+            presentAutomaticBackupFailureIfNeeded()
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
@@ -92,6 +121,7 @@ struct RootView: View {
                 schedulePendingShareRetry()
                 AutomaticFileBackupService.scheduleNextRun()
                 AutomaticFileBackupService.runIfDue(context: modelContext)
+                presentAutomaticBackupFailureIfNeeded()
             }
         }
         .onChange(of: selectedTab) { _, newTab in
@@ -121,7 +151,7 @@ struct RootView: View {
                 case .success:
                     lastFileBackupTimestamp = (pendingBackupTimestamp ?? .now).timeIntervalSince1970
                     pendingBackupTimestamp = nil
-                    fileBackupFeedback = "备份文件已保存。可在文件 App 中选择 iCloud Drive 保存。"
+                    showBackupSuccessToast("备份成功")
                 case .failure(let error):
                     pendingBackupTimestamp = nil
                     if (error as? CocoaError)?.code == .userCancelled { return }
@@ -137,29 +167,25 @@ struct RootView: View {
                 }
             }
         }
-        .sheet(isPresented: $isSelectingAutoBackupFolder) {
-            BackupFolderPicker { result in
-                Task { @MainActor in
-                    isSelectingAutoBackupFolder = false
-                    switch result {
-                    case .failure(let error):
-                        if (error as? CocoaError)?.code != .userCancelled {
-                            fileBackupFeedback = "选择自动备份目录失败：\(error.localizedDescription)"
-                        }
-                    case .success(let url):
-                        do {
-                            try AutomaticFileBackupService.setFolder(url, context: modelContext)
-                            fileBackupFeedback = "iCloud Drive 自动备份已启用，并已生成第一份备份。iOS 会在每日午夜后安排后台备份，具体运行时间由系统调度。"
-                        } catch {
-                            fileBackupFeedback = "自动备份设置失败：\(error.localizedDescription)"
-                        }
-                    }
-                }
+        .sheet(isPresented: $isShowingAutoBackupSettings) {
+            AutomaticBackupSettingsView(
+                folderName: AutomaticFileBackupService.configuredFolderName(),
+                status: automaticBackupStatus
+            ) { url in
+                try AutomaticFileBackupService.setFolder(url, context: modelContext)
             }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
         .alert("文件备份与恢复", isPresented: Binding(
             get: { fileBackupFeedback != nil },
-            set: { if !$0 { fileBackupFeedback = nil } }
+            set: {
+                guard !$0 else { return }
+                if let fileBackupFeedback, fileBackupFeedback.hasPrefix("自动备份失败：") {
+                    acknowledgedAutomaticBackupFailure = automaticBackupStatus
+                }
+                fileBackupFeedback = nil
+            }
         )) {
             Button("好", role: .cancel) { fileBackupFeedback = nil }
         } message: {
@@ -199,6 +225,29 @@ struct RootView: View {
         } catch {
             fileBackupFeedback = "生成备份失败：\(error.localizedDescription)"
         }
+    }
+
+    @MainActor
+    private func showBackupSuccessToast(_ message: String) {
+        backupSuccessTask?.cancel()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
+            backupSuccessMessage = message
+        }
+        backupSuccessTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled, backupSuccessMessage == message else { return }
+            withAnimation(.easeOut(duration: 0.2)) {
+                backupSuccessMessage = nil
+            }
+        }
+    }
+
+    @MainActor
+    private func presentAutomaticBackupFailureIfNeeded() {
+        guard automaticBackupStatus.hasPrefix("自动备份失败："),
+              automaticBackupStatus != acknowledgedAutomaticBackupFailure,
+              fileBackupFeedback == nil else { return }
+        fileBackupFeedback = automaticBackupStatus
     }
 
     @MainActor
@@ -368,6 +417,101 @@ struct RootView: View {
             if !isShowingAdd {
                 schedulePendingShareRetry(token: token, attempt: attempt + 1)
             }
+        }
+    }
+}
+
+private struct AutomaticBackupSettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var isSelectingFolder = false
+    @State private var setupError: String?
+    @State private var didSetFolder = false
+
+    let folderName: String?
+    let status: String
+    let setFolder: @MainActor (URL) throws -> Void
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 16) {
+                Label("iCloud Drive 自动备份", systemImage: "icloud.and.arrow.up")
+                    .font(.headline)
+
+                Text(folderName.map { "当前目标：iCloud Drive / \($0)" } ?? "尚未选择备份文件夹")
+                    .font(.subheadline.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Text("这里要选择备份的保存位置，不是打开已有备份。文件选择页显示“打开”时，表示确认当前文件夹。空文件夹也可以。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Text("选择后会立即生成第一份备份。后续由 iOS 在每天午夜后安排后台备份，实际执行时间由系统决定。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if !status.isEmpty {
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Button {
+                    isSelectingFolder = true
+                } label: {
+                    Label("选择或更改备份文件夹", systemImage: "folder.badge.plus")
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("choose-automatic-backup-folder")
+
+                if didSetFolder {
+                    Label("自动备份已启用，首份备份已保存", systemImage: "checkmark.circle.fill")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.green)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 0)
+            }
+            .padding(20)
+            .navigationTitle("自动备份")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+        .sheet(isPresented: $isSelectingFolder) {
+            BackupFolderPicker { result in
+                Task { @MainActor in
+                    isSelectingFolder = false
+                    switch result {
+                    case .failure(let error):
+                        if (error as? CocoaError)?.code != .userCancelled {
+                            setupError = error.localizedDescription
+                        }
+                    case .success(let url):
+                        do {
+                            try setFolder(url)
+                            didSetFolder = true
+                        } catch {
+                            setupError = error.localizedDescription
+                        }
+                    }
+                }
+            }
+        }
+        .alert("自动备份设置失败", isPresented: Binding(
+            get: { setupError != nil },
+            set: { if !$0 { setupError = nil } }
+        )) {
+            Button("好", role: .cancel) { setupError = nil }
+        } message: {
+            Text(setupError ?? "")
         }
     }
 }
@@ -781,7 +925,7 @@ private struct LibraryHeader: View {
                     Button(action: onChooseAutoBackupFolder) {
                         Label {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("设置 iCloud Drive 自动备份")
+                                Text("自动备份设置")
                                 Text(automaticBackupStatus)
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
@@ -1285,11 +1429,30 @@ struct TagFlowLayout: Layout {
 
 private final class CoverImageLoader: ObservableObject {
     private static let cache = NSCache<NSString, UIImage>()
+    private static let diskCacheDirectory: URL? = {
+        guard let supportDirectory = FileManager.default.urls(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask
+        ).first else { return nil }
+
+        let directory = supportDirectory.appendingPathComponent("CoverImageCache", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            var excludedDirectory = directory
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? excludedDirectory.setResourceValues(values)
+            return directory
+        } catch {
+            return nil
+        }
+    }()
 
     @Published private(set) var image: UIImage?
     @Published private(set) var isLoading = false
     @Published private(set) var hasFailed = false
     private var task: URLSessionDataTask?
+    private var diskReadTask: Task<Void, Never>?
     private var loadedURL: String?
 
     func load(urlString: String?, force: Bool = false) {
@@ -1299,6 +1462,8 @@ private final class CoverImageLoader: ObservableObject {
               scheme == "http" || scheme == "https" else {
             task?.cancel()
             task = nil
+            diskReadTask?.cancel()
+            diskReadTask = nil
             loadedURL = nil
             image = nil
             isLoading = false
@@ -1306,9 +1471,11 @@ private final class CoverImageLoader: ObservableObject {
             return
         }
 
-        if !force, loadedURL == normalizedURLString, image != nil { return }
+        if !force, loadedURL == normalizedURLString, image != nil || isLoading { return }
         loadedURL = normalizedURLString
         task?.cancel()
+        diskReadTask?.cancel()
+        diskReadTask = nil
         hasFailed = false
 
         if let cached = Self.cache.object(forKey: normalizedURLString as NSString) {
@@ -1319,6 +1486,29 @@ private final class CoverImageLoader: ObservableObject {
 
         image = nil
         isLoading = true
+        guard !force else {
+            loadFromNetwork(url, cacheKey: normalizedURLString)
+            return
+        }
+
+        diskReadTask = Task.detached(priority: .utility) { [weak self] in
+            let cachedImage = Self.readDiskCache(for: normalizedURLString)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self, self.loadedURL == normalizedURLString else { return }
+                self.diskReadTask = nil
+                if let cachedImage {
+                    Self.cache.setObject(cachedImage, forKey: normalizedURLString as NSString)
+                    self.image = cachedImage
+                    self.isLoading = false
+                } else {
+                    self.loadFromNetwork(url, cacheKey: normalizedURLString)
+                }
+            }
+        }
+    }
+
+    private func loadFromNetwork(_ url: URL, cacheKey: String) {
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
         request.setValue(
@@ -1335,7 +1525,7 @@ private final class CoverImageLoader: ObservableObject {
                   200..<400 ~= httpResponse.statusCode,
                   let image = Self.decodeImage(data) else {
                 DispatchQueue.main.async {
-                    guard let self, self.loadedURL == normalizedURLString else { return }
+                    guard let self, self.loadedURL == cacheKey else { return }
                     self.image = nil
                     self.isLoading = false
                     self.hasFailed = true
@@ -1343,9 +1533,10 @@ private final class CoverImageLoader: ObservableObject {
                 return
             }
 
-            Self.cache.setObject(image, forKey: normalizedURLString as NSString)
+            Self.cache.setObject(image, forKey: cacheKey as NSString)
+            Self.writeDiskCache(data, for: cacheKey)
             DispatchQueue.main.async {
-                guard let self, self.loadedURL == normalizedURLString else { return }
+                guard let self, self.loadedURL == cacheKey else { return }
                 self.image = image
                 self.isLoading = false
             }
@@ -1368,8 +1559,28 @@ private final class CoverImageLoader: ObservableObject {
         return UIImage(cgImage: image)
     }
 
+    private static func readDiskCache(for urlString: String) -> UIImage? {
+        guard let cacheURL = diskCacheURL(for: urlString),
+              let data = try? Data(contentsOf: cacheURL, options: .mappedIfSafe) else { return nil }
+        return decodeImage(data)
+    }
+
+    private static func writeDiskCache(_ data: Data, for urlString: String) {
+        guard let cacheURL = diskCacheURL(for: urlString) else { return }
+        try? data.write(to: cacheURL, options: .atomic)
+    }
+
+    private static func diskCacheURL(for urlString: String) -> URL? {
+        guard let diskCacheDirectory else { return nil }
+        let digest = SHA256.hash(data: Data(urlString.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+        return diskCacheDirectory.appendingPathComponent(digest).appendingPathExtension("image")
+    }
+
     deinit {
         task?.cancel()
+        diskReadTask?.cancel()
     }
 }
 

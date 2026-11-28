@@ -9,6 +9,7 @@ enum AutomaticFileBackupService {
     static let taskIdentifier = "com.f.redfruittracker.automatic-file-backup"
     static let statusKey = "redFruitTracker.automaticFileBackupStatus"
     private static let bookmarkKey = "redFruitTracker.automaticFileBackupFolderBookmark"
+    private static let folderNameKey = "redFruitTracker.automaticFileBackupFolderName"
     private static let lastBackupDayKey = "redFruitTracker.automaticFileBackupLastDay"
 
     static func register(container: ModelContainer) {
@@ -28,7 +29,7 @@ enum AutomaticFileBackupService {
             ?? now.addingTimeInterval(24 * 60 * 60)
         let request = BGProcessingTaskRequest(identifier: taskIdentifier)
         request.earliestBeginDate = nextMidnight
-        request.requiresNetworkConnectivity = true
+        request.requiresNetworkConnectivity = false
         request.requiresExternalPower = false
         try? BGTaskScheduler.shared.submit(request)
     }
@@ -48,9 +49,17 @@ enum AutomaticFileBackupService {
             relativeTo: nil
         )
         UserDefaults.standard.set(bookmark, forKey: bookmarkKey)
+        UserDefaults.standard.set(folderURL.lastPathComponent, forKey: folderNameKey)
         UserDefaults.standard.removeObject(forKey: lastBackupDayKey)
         try writeBackup(to: folderURL, context: context)
         scheduleNextRun()
+    }
+
+    static func configuredFolderName() -> String? {
+        if let name = UserDefaults.standard.string(forKey: folderNameKey), !name.isEmpty {
+            return name
+        }
+        return resolvedFolderURL()?.lastPathComponent
     }
 
     @MainActor
