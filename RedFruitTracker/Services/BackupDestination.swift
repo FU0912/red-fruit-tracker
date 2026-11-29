@@ -1,6 +1,6 @@
 import Foundation
 
-enum BackupDestination: String, Identifiable, Sendable {
+enum BackupDestination: String, CaseIterable, Identifiable, Sendable {
     case manual
     case automatic
 
@@ -29,58 +29,126 @@ enum BackupDestination: String, Identifiable, Sendable {
             ?? "原自动备份文件夹"
     }
 
-    struct FolderSelection: Sendable {
-        let name: String
-        fileprivate let bookmark: Data
+    struct FolderSelection: Equatable, Sendable {
+        let rootName: String
+        let bookmark: Data
+        let components: [String]
+
+        var name: String { ([rootName] + components).joined(separator: " / ") }
 
         init(folder: URL, holdsAccess: Bool) throws {
             guard holdsAccess || BackupDestination.isInAppDocuments(folder) else {
                 throw DestinationError.accessDenied
             }
 
-            guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
-                throw DestinationError.notDirectory
-            }
             bookmark = try folder.bookmarkData(
                 options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil
             )
-            name = [folder.deletingLastPathComponent().lastPathComponent, folder.lastPathComponent]
-                .filter { !$0.isEmpty }
-                .joined(separator: " / ")
+            rootName = folder.lastPathComponent
+            components = []
         }
+
+        fileprivate init(rootName: String, bookmark: Data, components: [String] = []) {
+            self.rootName = rootName
+            self.bookmark = bookmark
+            self.components = components
+        }
+
+        var parent: Self? {
+            guard !components.isEmpty else { return nil }
+            return Self(rootName: rootName, bookmark: bookmark, components: Array(components.dropLast()))
+        }
+
+        func child(named name: String) -> Self {
+            Self(rootName: rootName, bookmark: bookmark, components: components + [name])
+        }
+
+        func subfolders() throws -> [String] {
+            try withFolder { folder in
+                var error: NSError?
+                var result: Result<[String], Error>?
+                NSFileCoordinator().coordinate(readingItemAt: folder, options: [.withoutChanges], error: &error) { directory in
+                    result = Result {
+                        try FileManager.default.contentsOfDirectory(
+                            at: directory, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+                        )
+                        .filter {
+                            let properties = try $0.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                            return properties.isDirectory == true && properties.isSymbolicLink != true
+                        }
+                        .map(\.lastPathComponent)
+                        .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+                    }
+                }
+                if let error { throw error }
+                guard let result else { throw CocoaError(.fileReadUnknown) }
+                return try result.get()
+            }
+        }
+
+        fileprivate func withFolder<Value>(_ operation: (URL) throws -> Value) throws -> Value {
+            let root = try BackupDestination.resolve(bookmark)
+            let hasAccess = root.startAccessingSecurityScopedResource()
+            defer { if hasAccess { root.stopAccessingSecurityScopedResource() } }
+            guard hasAccess || BackupDestination.isInAppDocuments(root) else {
+                throw DestinationError.accessDenied
+            }
+
+            var folder = root
+            for name in components {
+                guard !name.isEmpty, name != ".", name != "..", !name.contains("/") else {
+                    throw DestinationError.notDirectory
+                }
+                folder.appendPathComponent(name, isDirectory: true)
+                let properties = try folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                guard properties.isDirectory == true, properties.isSymbolicLink != true else {
+                    throw DestinationError.notDirectory
+                }
+            }
+            return try operation(folder)
+        }
+    }
+
+    var savedFolder: FolderSelection? {
+        guard let folderBookmark else { return nil }
+        return FolderSelection(
+            rootName: settings?["rootName"] as? String ?? locationName ?? "备份文件夹",
+            bookmark: folderBookmark,
+            components: settings?["components"] as? [String] ?? []
+        )
     }
 
     func saveFolder(_ selection: FolderSelection) {
         UserDefaults.standard.set(
-            ["name": selection.name, "folderBookmark": selection.bookmark],
+            [
+                "name": selection.name,
+                "rootName": selection.rootName,
+                "folderBookmark": selection.bookmark,
+                "components": selection.components
+            ],
             forKey: settingsKey
         )
     }
 
     func write(_ archive: LibraryBackupArchive, calendar: Calendar = .autoupdatingCurrent) throws {
-        guard let folderBookmark else { throw DestinationError.notConfigured }
-        try writeSnapshot(archive, to: folderBookmark, calendar: calendar)
-    }
-
-    private func writeSnapshot(_ archive: LibraryBackupArchive, to bookmark: Data, calendar: Calendar) throws {
+        guard let savedFolder else { throw DestinationError.notConfigured }
         let data = try archive.encodedData()
-        let folder = try Self.resolve(bookmark)
-        let hasAccess = folder.startAccessingSecurityScopedResource()
-        defer { if hasAccess { folder.stopAccessingSecurityScopedResource() } }
-        guard hasAccess || Self.isInAppDocuments(folder) else { throw DestinationError.accessDenied }
-        guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
-            throw DestinationError.notDirectory
-        }
+        try savedFolder.withFolder { folder in
+            guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+                throw DestinationError.notDirectory
+            }
 
-        var coordinationError: NSError?
-        var result: Result<Void, Error>?
-        NSFileCoordinator().coordinate(writingItemAt: folder, options: [], error: &coordinationError) { directory in
-            let file = snapshotURL(in: directory, date: archive.exportedAt, calendar: calendar)
-            result = Result { try data.write(to: file, options: .atomic) }
+            var coordinationError: NSError?
+            var result: Result<Void, Error>?
+            NSFileCoordinator().coordinate(writingItemAt: folder, options: [], error: &coordinationError) { directory in
+                let file = snapshotURL(in: directory, date: archive.exportedAt, calendar: calendar)
+                result = Result { try data.write(to: file, options: .atomic) }
+            }
+            if let coordinationError { throw coordinationError }
+            guard let result else { throw CocoaError(.fileWriteUnknown) }
+            try result.get()
         }
-        if let coordinationError { throw coordinationError }
-        guard let result else { throw CocoaError(.fileWriteUnknown) }
-        try result.get()
     }
 
     private static func isInAppDocuments(_ folder: URL) -> Bool {

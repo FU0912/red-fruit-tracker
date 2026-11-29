@@ -389,82 +389,153 @@ private struct BackupSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     let destination: BackupDestination
     @State private var isChoosingFolder = false
-    @State private var selection: BackupDestination.FolderSelection?
-    @State private var isReadingFolder = false
-    @State private var errorMessage: String?
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("当前备份路径") {
-                    Text(selection?.name ?? destination.locationName ?? "尚未设置")
+                    Text(destination.locationName ?? "尚未设置")
                 }
-                Button(destination.isConfigured || selection != nil ? "更换备份路径" : "选择备份路径") {
-                    errorMessage = nil
+                Button(destination.isConfigured ? "更换备份路径" : "选择备份路径") {
                     isChoosingFolder = true
                 }
-                .disabled(isReadingFolder)
                 .accessibilityIdentifier("backup-choose-location")
-                if isReadingFolder {
-                    ProgressView("正在读取目录授权")
-                }
-                if let errorMessage {
-                    Text(errorMessage)
-                        .foregroundStyle(.red)
-                }
             }
             .navigationTitle(destination.title)
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(isPresented: $isChoosingFolder) {
+                BackupFolderSelectionView(destination: destination) { selection in
+                    destination.saveFolder(selection)
+                    if destination == .automatic {
+                        AutomaticFileBackupService.scheduleNextRun()
+                    }
+                    dismiss()
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
-                        .disabled(isReadingFolder)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成", action: saveSelection)
-                        .disabled(isReadingFolder || selection == nil)
                 }
             }
-        }
-        .interactiveDismissDisabled(isReadingFolder)
-        .sheet(isPresented: $isChoosingFolder) {
-            BackupDocumentPicker(choosesFolder: true, onResult: receiveFolder)
         }
     }
+}
 
-    private func receiveFolder(_ result: Result<URL, Error>) {
-        switch result {
-        case .success(let folder):
-            let holdsAccess = folder.startAccessingSecurityScopedResource()
-            isChoosingFolder = false
-            selection = nil
-            isReadingFolder = true
-            Task { @MainActor in
-                defer { isReadingFolder = false }
-                do {
-                    selection = try await Task.detached(priority: .userInitiated) {
-                        defer { if holdsAccess { folder.stopAccessingSecurityScopedResource() } }
-                        return try BackupDestination.FolderSelection(folder: folder, holdsAccess: holdsAccess)
-                    }.value
-                } catch {
-                    errorMessage = error.localizedDescription
+private struct BackupFolderSelectionView: View {
+    let onSave: (BackupDestination.FolderSelection) -> Void
+    @State private var folder: BackupDestination.FolderSelection?
+    @State private var folderNames: [String] = []
+    @State private var verifiedFolder: BackupDestination.FolderSelection?
+    @State private var authorization: BackupFolderAuthorization?
+    @State private var authorizationTask: Task<Void, Never>?
+    @State private var errorMessage: String?
+
+    init(
+        destination: BackupDestination,
+        onSave: @escaping (BackupDestination.FolderSelection) -> Void
+    ) {
+        self.onSave = onSave
+        _folder = State(initialValue: destination.savedFolder ?? BackupDestination.allCases.compactMap(\.savedFolder).first)
+    }
+
+    var body: some View {
+        List {
+            if let folder {
+                Section(folder.name) {
+                    if let parent = folder.parent {
+                        Button {
+                            select(parent)
+                        } label: {
+                            Label("上一级", systemImage: "arrow.up")
+                        }
+                    }
+                    ForEach(folderNames, id: \.self) { name in
+                        Button {
+                            select(folder.child(named: name))
+                        } label: {
+                            Label(name, systemImage: "folder")
+                        }
+                    }
+                    if verifiedFolder == folder, folderNames.isEmpty {
+                        Text("没有子文件夹，可直接点「完成」。")
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
-        case .failure(let error):
-            isChoosingFolder = false
-            if (error as? CocoaError)?.code != .userCancelled {
+
+            Button(folder == nil ? "选取起始文件夹" : "选取其他文件夹", action: requestAuthorization)
+                .disabled(authorization != nil || authorizationTask != nil)
+            if let errorMessage {
+                Text(errorMessage)
+                    .foregroundStyle(.red)
+            } else if authorizationTask != nil || (folder != nil && verifiedFolder != folder) {
+                ProgressView("正在读取文件夹")
+            }
+        }
+        .navigationTitle("备份文件夹")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("完成") {
+                    if let verifiedFolder { onSave(verifiedFolder) }
+                }
+                .disabled(verifiedFolder == nil || verifiedFolder != folder || authorizationTask != nil)
+            }
+        }
+        .task(id: folder) {
+            guard let folder else { return }
+            do {
+                let names = try await Task.detached(priority: .userInitiated) {
+                    try folder.subfolders()
+                }.value
+                guard !Task.isCancelled else { return }
+                folderNames = names
+                verifiedFolder = folder
+            } catch {
+                guard !Task.isCancelled else { return }
                 errorMessage = error.localizedDescription
             }
         }
+        .onDisappear {
+            authorizationTask?.cancel()
+            authorizationTask = nil
+        }
     }
 
-    private func saveSelection() {
-        guard let selection else { return }
-        destination.saveFolder(selection)
-        if destination == .automatic {
-            AutomaticFileBackupService.scheduleNextRun()
+    private func select(_ folder: BackupDestination.FolderSelection) {
+        errorMessage = nil
+        verifiedFolder = nil
+        folderNames = []
+        self.folder = folder
+    }
+
+    private func requestAuthorization() {
+        errorMessage = nil
+        let delegate = BackupFolderAuthorization { url in
+            authorization = nil
+            guard let url else { return }
+            let holdsAccess = url.startAccessingSecurityScopedResource()
+            authorizationTask = Task { @MainActor in
+                defer { if !Task.isCancelled { authorizationTask = nil } }
+                do {
+                    let selected = try await Task.detached(priority: .userInitiated) {
+                        defer { if holdsAccess { url.stopAccessingSecurityScopedResource() } }
+                        return try BackupDestination.FolderSelection(folder: url, holdsAccess: holdsAccess)
+                    }.value
+                    guard !Task.isCancelled else { return }
+                    if selected == folder { return }
+                    select(selected)
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    errorMessage = error.localizedDescription
+                }
+            }
         }
-        dismiss()
+        authorization = delegate
+        if !delegate.present() {
+            authorization = nil
+            errorMessage = "文件夹选择器启动失败，请重试。"
+        }
     }
 }
 
