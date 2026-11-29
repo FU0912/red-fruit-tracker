@@ -19,42 +19,74 @@ enum BackupDestination: String, Identifiable, Sendable {
     }
 
     private var folderBookmark: Data? { settings?["folderBookmark"] as? Data ?? legacyFolderBookmark }
-    var isConfigured: Bool { folderBookmark != nil }
+    private var fileBookmark: Data? { settings?["fileBookmark"] as? Data }
+    var isConfigured: Bool { folderBookmark != nil || fileBookmark != nil }
 
     var locationName: String? {
-        guard let bookmark = folderBookmark else { return nil }
+        guard isConfigured else { return nil }
         if let name = settings?["name"] as? String { return name }
+        guard let bookmark = legacyFolderBookmark else { return nil }
         return UserDefaults.standard.string(forKey: Self.legacyNameKey)
             ?? (try? Self.resolve(bookmark))?.lastPathComponent
             ?? "原自动备份文件夹"
     }
 
     func selectFolder(_ folder: URL, firstBackup archive: LibraryBackupArchive) throws {
-        let bookmark: Data
-        do {
-            let hasAccess = folder.startAccessingSecurityScopedResource()
-            defer { if hasAccess { folder.stopAccessingSecurityScopedResource() } }
-            bookmark = try folder.bookmarkData(
-                options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil
-            )
-        }
+        let bookmark = try Self.makeBookmark(for: folder)
         // Verify the saved grant is sufficient before switching the configured destination.
-        try write(archive, to: bookmark, calendar: .autoupdatingCurrent)
+        try writeSnapshot(archive, to: bookmark, calendar: .autoupdatingCurrent)
         UserDefaults.standard.set(["name": folder.lastPathComponent, "folderBookmark": bookmark], forKey: settingsKey)
     }
 
-    func write(_ archive: LibraryBackupArchive, calendar: Calendar = .autoupdatingCurrent) throws {
-        guard let bookmark = folderBookmark else { throw FolderError.notConfigured }
-        try write(archive, to: bookmark, calendar: calendar)
+    func prepareSave(_ archive: LibraryBackupArchive, in stagingFolder: URL) throws -> URL {
+        let data = try archive.encodedData()
+        try FileManager.default.createDirectory(at: stagingFolder, withIntermediateDirectories: true)
+        let file = stagingFolder.appendingPathComponent("\(filenamePrefix)_最新.json")
+        try data.write(to: file, options: .atomic)
+        return file
     }
 
-    private func write(_ archive: LibraryBackupArchive, to bookmark: Data, calendar: Calendar) throws {
+    func selectSavedFile(_ file: URL) throws {
+        let bookmark = try Self.makeBookmark(for: file)
+        let target = try Self.resolve(bookmark)
+        let other = self == .manual ? Self.automatic : Self.manual
+        if let otherBookmark = other.fileBookmark,
+           let otherFile = try? Self.resolve(otherBookmark),
+           target.standardizedFileURL.path == otherFile.standardizedFileURL.path {
+            throw DestinationError.sharedFile
+        }
+        try Self.withWritableFile(target) { _ in }
+        let name = "\(file.deletingLastPathComponent().lastPathComponent) / \(file.lastPathComponent)"
+        UserDefaults.standard.set(["name": name, "fileBookmark": bookmark], forKey: settingsKey)
+    }
+
+    func write(_ archive: LibraryBackupArchive, calendar: Calendar = .autoupdatingCurrent) throws {
+        if let fileBookmark {
+            let data = try archive.encodedData()
+            let target = try Self.resolve(fileBookmark)
+            try Self.withWritableFile(target) { handle in
+                let previousData = try handle.readToEnd() ?? Data()
+                do {
+                    try Self.replaceContents(of: handle, with: data)
+                } catch {
+                    try? Self.replaceContents(of: handle, with: previousData)
+                    throw error
+                }
+            }
+        } else if let folderBookmark {
+            try writeSnapshot(archive, to: folderBookmark, calendar: calendar)
+        } else {
+            throw DestinationError.notConfigured
+        }
+    }
+
+    private func writeSnapshot(_ archive: LibraryBackupArchive, to bookmark: Data, calendar: Calendar) throws {
         let data = try archive.encodedData()
         let folder = try Self.resolve(bookmark)
         let hasAccess = folder.startAccessingSecurityScopedResource()
         defer { if hasAccess { folder.stopAccessingSecurityScopedResource() } }
         guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
-            throw FolderError.notDirectory
+            throw DestinationError.notDirectory
         }
 
         let file = snapshotURL(in: folder, date: archive.exportedAt, calendar: calendar)
@@ -68,23 +100,56 @@ enum BackupDestination: String, Identifiable, Sendable {
         try result.get()
     }
 
+    private static func makeBookmark(for url: URL) throws -> Data {
+        let hasAccess = url.startAccessingSecurityScopedResource()
+        defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
+        return try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+    }
+
+    private static func withWritableFile(_ file: URL, perform: (FileHandle) throws -> Void) throws {
+        let hasAccess = file.startAccessingSecurityScopedResource()
+        defer { if hasAccess { file.stopAccessingSecurityScopedResource() } }
+
+        var coordinationError: NSError?
+        var result: Result<Void, Error>?
+        NSFileCoordinator().coordinate(writingItemAt: file, options: [], error: &coordinationError) { url in
+            result = Result {
+                let handle = try FileHandle(forUpdating: url)
+                defer { try? handle.close() }
+                try perform(handle)
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw CocoaError(.fileWriteUnknown) }
+        try result.get()
+    }
+
+    private static func replaceContents(of handle: FileHandle, with data: Data) throws {
+        try handle.seek(toOffset: 0)
+        try handle.write(contentsOf: data)
+        try handle.truncate(atOffset: UInt64(data.count))
+        try handle.synchronize()
+    }
+
     private static func resolve(_ bookmark: Data) throws -> URL {
         var isStale = false
         let folder = try URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &isStale)
-        guard !isStale else { throw FolderError.permissionExpired }
+        guard !isStale else { throw DestinationError.permissionExpired }
         return folder
     }
 
-    private enum FolderError: LocalizedError {
+    private enum DestinationError: LocalizedError {
         case notConfigured
         case notDirectory
         case permissionExpired
+        case sharedFile
 
         var errorDescription: String? {
             switch self {
-            case .notConfigured: return "请先选择备份文件夹。"
+            case .notConfigured: return "请先设置备份位置。"
             case .notDirectory: return "请选择一个文件夹。"
-            case .permissionExpired: return "备份文件夹授权已失效，请重新选择。"
+            case .permissionExpired: return "备份位置的授权已失效，请重新设置。"
+            case .sharedFile: return "这个备份文件已被另一种备份使用，请选择其他保存位置。"
             }
         }
     }

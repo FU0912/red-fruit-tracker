@@ -4,7 +4,6 @@ import CryptoKit
 import ImageIO
 import SwiftData
 import SwiftUI
-import UniformTypeIdentifiers
 @preconcurrency import UIKit
 
 extension Notification.Name {
@@ -392,10 +391,34 @@ private struct BackupSettingsView: View {
     let destination: BackupDestination
 
     @State private var locationName: String?
-    @State private var isChoosingFolder = false
+    @State private var locationPicker: LocationPicker?
     @State private var isWorking = false
     @State private var message: String?
     @State private var errorMessage: String?
+
+    private enum LocationPicker: Identifiable {
+        case save(file: URL, date: Date)
+        case folder
+
+        var id: String {
+            switch self {
+            case .save(let file, _): return file.path
+            case .folder: return "folder"
+            }
+        }
+
+        var mode: BackupDocumentPicker.Mode {
+            switch self {
+            case .save(let file, _): return .saveBackup(file)
+            case .folder: return .chooseFolder
+            }
+        }
+
+        var stagingFolder: URL? {
+            guard case .save(let file, _) = self else { return nil }
+            return file.deletingLastPathComponent()
+        }
+    }
 
     init(destination: BackupDestination) {
         self.destination = destination
@@ -415,12 +438,15 @@ private struct BackupSettingsView: View {
                 }
 
                 Section {
-                    Button(locationName == nil ? "选择备份文件夹" : "更改备份文件夹") {
-                        isChoosingFolder = true
+                    Button("存储备份并绑定位置") { prepareBackupForSaving() }
+                        .accessibilityIdentifier("backup-choose-location")
+                    Button("选择文件夹以保留多份备份") {
+                        clearFeedback()
+                        locationPicker = .folder
                     }
-                    .accessibilityIdentifier("backup-choose-location")
+                    .accessibilityIdentifier("backup-choose-folder")
                 } footer: {
-                    Text("在 iCloud 云盘的「漫剧记录」下选定 \(destination.suggestedFolderName)，也可以选择其他文件夹。选定后会在该目录保存第一份备份。")
+                    Text("进入 iCloud 云盘里的 \(destination.suggestedFolderName)，点右上角「存储」或「移动」。以后会更新这份备份。选择文件夹则会按日期保存多份。")
                 }
                 if destination == .automatic {
                     Section {
@@ -433,6 +459,13 @@ private struct BackupSettingsView: View {
                     Section {
                         Label(message, systemImage: "checkmark.circle")
                             .foregroundStyle(.green)
+                    }
+                }
+                if let errorMessage {
+                    Section {
+                        Label(errorMessage, systemImage: "exclamationmark.circle")
+                            .foregroundStyle(.red)
+                            .accessibilityIdentifier("backup-location-error")
                     }
                 }
             }
@@ -450,38 +483,72 @@ private struct BackupSettingsView: View {
             }
         }
         .interactiveDismissDisabled(isWorking)
-        .fileImporter(isPresented: $isChoosingFolder, allowedContentTypes: [.folder]) { result in
-            selectFolder(result)
-        }
-        .alert("设置备份位置失败", isPresented: Binding(
-            get: { errorMessage != nil },
-            set: { if !$0 { errorMessage = nil } }
-        )) {
-            Button("好", role: .cancel) { errorMessage = nil }
-        } message: {
-            Text(errorMessage ?? "")
+        .sheet(item: $locationPicker) { picker in
+            BackupDocumentPicker(mode: picker.mode) { result in
+                finishSelection(result, picker: picker)
+            }
+            .interactiveDismissDisabled()
         }
     }
 
     @MainActor
-    private func selectFolder(_ result: Result<URL, Error>) {
+    private func prepareBackupForSaving() {
+        clearFeedback()
         let target = destination
+        let stagingFolder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         isWorking = true
         Task { @MainActor in
             defer { isWorking = false }
             do {
-                let folder = try result.get()
                 let archive = try LibraryBackupArchive.export(from: modelContext)
-                try await Task.detached(priority: .userInitiated) {
-                    try target.selectFolder(folder, firstBackup: archive)
+                let file = try await Task.detached(priority: .userInitiated) {
+                    try target.prepareSave(archive, in: stagingFolder)
                 }.value
-                recordSuccess(at: archive.exportedAt)
+                locationPicker = .save(file: file, date: archive.exportedAt)
             } catch {
-                if (error as? CocoaError)?.code != .userCancelled {
-                    errorMessage = error.localizedDescription
-                }
+                try? FileManager.default.removeItem(at: stagingFolder)
+                errorMessage = "生成备份失败。\(error.localizedDescription)"
             }
         }
+    }
+
+    @MainActor
+    private func finishSelection(_ result: Result<URL, Error>, picker: LocationPicker) {
+        locationPicker = nil
+        let target = destination
+        isWorking = true
+        Task { @MainActor in
+            defer {
+                isWorking = false
+                if let stagingFolder = picker.stagingFolder {
+                    try? FileManager.default.removeItem(at: stagingFolder)
+                }
+            }
+            do {
+                let url = try result.get()
+                switch picker {
+                case .save(_, let date):
+                    try await Task.detached(priority: .userInitiated) {
+                        try target.selectSavedFile(url)
+                    }.value
+                    recordSuccess(at: date)
+                case .folder:
+                    let archive = try LibraryBackupArchive.export(from: modelContext)
+                    try await Task.detached(priority: .userInitiated) {
+                        try target.selectFolder(url, firstBackup: archive)
+                    }.value
+                    recordSuccess(at: archive.exportedAt)
+                }
+            } catch {
+                guard (error as? CocoaError)?.code != .userCancelled else { return }
+                errorMessage = "保存位置未更新。\(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func clearFeedback() {
+        message = nil
+        errorMessage = nil
     }
 
     @MainActor
