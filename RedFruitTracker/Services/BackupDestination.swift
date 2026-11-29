@@ -31,13 +31,56 @@ enum BackupDestination: String, Identifiable, Sendable {
             ?? "原自动备份文件夹"
     }
 
-    func selectFolder(_ folder: URL) throws {
-        guard folder.startAccessingSecurityScopedResource() else { throw DestinationError.accessDenied }
-        defer { folder.stopAccessingSecurityScopedResource() }
-        let bookmark = try folder.bookmarkData(
+    struct SavedFile {
+        let name: String
+        fileprivate let bookmark: Data
+    }
+
+    func prepareBackupForSaving(_ archive: LibraryBackupArchive) throws -> URL {
+        let staging = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let data = try archive.encodedData()
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        do {
+            let file = snapshotURL(in: staging, date: archive.exportedAt, calendar: .autoupdatingCurrent)
+            try data.write(to: file, options: .atomic)
+            return file
+        } catch {
+            try? FileManager.default.removeItem(at: staging)
+            throw error
+        }
+    }
+
+    func captureSavedFile(_ file: URL) throws -> SavedFile {
+        let hasAccess = file.startAccessingSecurityScopedResource()
+        defer { if hasAccess { file.stopAccessingSecurityScopedResource() } }
+        guard hasAccess || Self.isInAppDocuments(file) else { throw DestinationError.accessDenied }
+        let bookmark = try file.bookmarkData(
             options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil
         )
-        UserDefaults.standard.set(["name": folder.lastPathComponent, "folderBookmark": bookmark], forKey: settingsKey)
+        let name = "\(file.deletingLastPathComponent().lastPathComponent) / \(file.lastPathComponent)"
+        return SavedFile(name: name, bookmark: bookmark)
+    }
+
+    func confirmSavedFile(_ selection: SavedFile) throws {
+        let file = try Self.resolve(selection.bookmark)
+        let hasAccess = file.startAccessingSecurityScopedResource()
+        defer { if hasAccess { file.stopAccessingSecurityScopedResource() } }
+        guard hasAccess || Self.isInAppDocuments(file) else { throw DestinationError.accessDenied }
+        let other = self == .manual ? Self.automatic : Self.manual
+        if let bookmark = other.fileBookmark,
+           let otherFile = try? Self.resolve(bookmark),
+           otherFile.standardizedFileURL == file.standardizedFileURL {
+            throw DestinationError.sharedFile
+        }
+        UserDefaults.standard.set(["name": selection.name, "fileBookmark": selection.bookmark], forKey: settingsKey)
+    }
+
+    private static func isInAppDocuments(_ file: URL) -> Bool {
+        guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            return false
+        }
+        return file.resolvingSymlinksInPath().standardizedFileURL.path
+            .hasPrefix(documents.resolvingSymlinksInPath().standardizedFileURL.path + "/")
     }
 
     func write(_ archive: LibraryBackupArchive, calendar: Calendar = .autoupdatingCurrent) throws {
@@ -117,13 +160,15 @@ enum BackupDestination: String, Identifiable, Sendable {
         case notDirectory
         case permissionExpired
         case accessDenied
+        case sharedFile
 
         var errorDescription: String? {
             switch self {
             case .notConfigured: return "请先设置备份位置。"
             case .notDirectory: return "请选择一个文件夹。"
             case .permissionExpired: return "备份位置的授权已失效，请重新设置。"
-            case .accessDenied: return "iOS 未授予所选文件夹的访问权限。"
+            case .accessDenied: return "iOS 未授予这份备份文件的访问权限。"
+            case .sharedFile: return "这份文件已用于另一种备份，请另存一份。"
             }
         }
     }

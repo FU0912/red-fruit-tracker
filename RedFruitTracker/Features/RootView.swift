@@ -388,26 +388,27 @@ struct RootView: View {
 private struct BackupSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
-    @AppStorage(AutomaticFileBackupService.statusKey) private var automaticStatus = "尚未设置备份目录"
-    let destination: BackupDestination
+    @AppStorage(AutomaticFileBackupService.statusKey) private var automaticStatus = "尚未设置备份位置"
+    @AppStorage("redFruitTracker.lastFileBackupTimestamp") private var lastFileBackupTimestamp = 0.0
 
-    @State private var locationName: String?
-    @State private var isChoosingFolder = false
-    @State private var isWritingFirstBackup = false
-    @State private var message: String?
+    let destination: BackupDestination
+    @State private var preparedBackup: PreparedBackup?
+    @State private var pendingSelection: (location: BackupDestination.SavedFile, date: Date)?
+    @State private var isPreparingBackup = false
     @State private var errorMessage: String?
 
-    init(destination: BackupDestination) {
-        self.destination = destination
-        _locationName = State(initialValue: destination.locationName)
+    private struct PreparedBackup: Identifiable {
+        let file: URL
+        let date: Date
+        var id: URL { file }
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("当前保存位置") {
-                    Text(locationName ?? "尚未设置")
-                    if destination == .automatic, locationName != nil {
+                    Text(destination.locationName ?? "尚未设置")
+                    if destination == .automatic, destination.isConfigured {
                         Text(automaticStatus)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
@@ -415,28 +416,35 @@ private struct BackupSettingsView: View {
                 }
 
                 Section {
-                    Button(locationName == nil ? "选择备份文件夹" : "更改备份文件夹") {
-                        message = nil
-                        errorMessage = nil
-                        isChoosingFolder = true
+                    Button(destination.isConfigured || pendingSelection != nil ? "更改备份位置" : "选择备份位置") {
+                        prepareBackup()
                     }
                     .accessibilityIdentifier("backup-choose-location")
                 } footer: {
-                    Text("进入 iCloud 云盘中的 \(destination.suggestedFolderName) 文件夹，再点右上角「打开」确认。")
+                    Text("在 iCloud 云盘中进入 \(destination.suggestedFolderName)，存放一份备份。以后会更新同一份文件。")
                 }
-                if destination == .automatic {
-                    Section {
-                        Text("之后每天由 iOS 安排备份。打开 App 时也会补做当天尚未完成的备份。")
+
+                if let pendingSelection {
+                    Section("本次选定") {
+                        Text(pendingSelection.location.name)
+                        Text("点右上角「完成」设为保存位置。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
                 }
-                if let message {
+
+                if destination == .automatic {
                     Section {
-                        Label(message, systemImage: "checkmark.circle")
-                            .foregroundStyle(.green)
+                        Text("每天由 iOS 安排备份。打开 App 时会补做当天尚未完成的备份。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
                 }
+
+                if isPreparingBackup {
+                    ProgressView("正在准备备份")
+                }
+
                 if let errorMessage {
                     Section {
                         Label(errorMessage, systemImage: "exclamationmark.circle")
@@ -445,52 +453,80 @@ private struct BackupSettingsView: View {
                     }
                 }
             }
-            .disabled(isWritingFirstBackup)
+            .disabled(isPreparingBackup)
             .navigationTitle(destination.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .disabled(isPreparingBackup)
+                }
                 ToolbarItem(placement: .confirmationAction) {
-                    if isWritingFirstBackup {
-                        ProgressView()
-                    } else {
-                        Button("完成") { dismiss() }
-                    }
+                    Button("完成", action: confirmSelection)
+                        .disabled(isPreparingBackup || pendingSelection == nil)
                 }
             }
         }
-        .interactiveDismissDisabled(isWritingFirstBackup)
-        .sheet(isPresented: $isChoosingFolder) {
-            BackupDocumentPicker(mode: .chooseFolder, onResult: finishFolderSelection)
+        .interactiveDismissDisabled(isPreparingBackup || pendingSelection != nil)
+        .sheet(item: $preparedBackup) { backup in
+            BackupDocumentPicker(mode: .save(backup.file)) { result in
+                finishSaving(result, backup: backup)
+            }
+            .interactiveDismissDisabled()
         }
     }
 
-    @MainActor
-    private func finishFolderSelection(_ result: Result<URL, Error>) {
-        defer { isChoosingFolder = false }
-        do {
-            // Capture the grant while the document picker still owns its selected URL.
-            try destination.selectFolder(try result.get())
-            locationName = destination.locationName
-            message = "备份文件夹已保存"
-        } catch {
-            guard (error as? CocoaError)?.code != .userCancelled else { return }
-            let details = error as NSError
-            errorMessage = "设置失败。\(details.localizedDescription)（\(details.domain) \(details.code)）"
-            return
+    private func prepareBackup() {
+        errorMessage = nil
+        isPreparingBackup = true
+        let target = destination
+        Task { @MainActor in
+            defer { isPreparingBackup = false }
+            do {
+                let archive = try LibraryBackupArchive.export(from: modelContext)
+                let file = try await Task.detached(priority: .userInitiated) {
+                    try target.prepareBackupForSaving(archive)
+                }.value
+                preparedBackup = PreparedBackup(file: file, date: archive.exportedAt)
+            } catch {
+                errorMessage = "生成备份失败。\(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func finishSaving(_ result: Result<URL, Error>, backup: PreparedBackup) {
+        defer {
+            preparedBackup = nil
+            try? FileManager.default.removeItem(at: backup.file.deletingLastPathComponent())
         }
 
-        guard destination == .automatic else { return }
-        AutomaticFileBackupService.scheduleNextRun()
-        isWritingFirstBackup = true
-        Task { @MainActor in
-            defer { isWritingFirstBackup = false }
+        switch result {
+        case .success(let file):
+            pendingSelection = nil
             do {
-                try await AutomaticFileBackupService.writeBackup(context: modelContext)
-                message = "文件夹已保存，首份自动备份已写入"
+                let location = try destination.captureSavedFile(file)
+                pendingSelection = (location, backup.date)
             } catch {
-                let details = error as NSError
-                errorMessage = "首次写入失败。\(details.localizedDescription)（\(details.domain) \(details.code)）"
+                errorMessage = "备份已通过「文件」保存，但未取得持续写入权限。\(error.localizedDescription)"
             }
+        case .failure(let error):
+            guard (error as? CocoaError)?.code != .userCancelled else { return }
+            errorMessage = "保存失败。\(error.localizedDescription)"
+        }
+    }
+
+    private func confirmSelection() {
+        guard let pendingSelection else { return }
+        do {
+            try destination.confirmSavedFile(pendingSelection.location)
+            if destination == .automatic {
+                AutomaticFileBackupService.recordSuccess(at: pendingSelection.date)
+            } else {
+                lastFileBackupTimestamp = pendingSelection.date.timeIntervalSince1970
+            }
+            dismiss()
+        } catch {
+            errorMessage = "设置失败。\(error.localizedDescription)"
         }
     }
 }
@@ -1639,6 +1675,7 @@ private struct StatsView: View {
     @State private var tagStatisticsYearOptions = [Calendar.current.component(.year, from: .now)]
     @State private var tagStatisticsSummary = TagStatisticsSummary(workCount: 0, slices: [])
     @State private var isLoadingTagStatistics = true
+    @State private var isShowingTagRanking = false
     @State private var selectedFilter: LibraryFilter?
     @State private var isShowingAppointments = false
 
@@ -1683,28 +1720,47 @@ private struct StatsView: View {
         isLoading: Bool
     ) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("观看类型")
-                .font(.headline)
+            Button {
+                isShowingTagRanking = true
+            } label: {
+                HStack {
+                    Text("观看类型")
+                        .font(.headline)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: AppLayout.minimumControlHeight)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("tag-statistics-ranking-link")
+            .accessibilityHint("打开所有观看类型的排行")
 
             tagStatisticsControls(yearOptions: yearOptions)
-            if isLoading || summary.slices.isEmpty {
-                tagDistributionStatus(isLoading: isLoading)
-            } else {
-                NavigationLink {
-                    TagStatisticsRankingView(
-                        summary: summary,
-                        periodTitle: tagStatisticsPeriod == .year(selectedStatisticsYear)
-                            ? "\(selectedStatisticsYear)年"
-                            : tagStatisticsPeriod.title
-                    )
-                } label: {
-                    tagDistributionOverview(summary: summary)
-                        .contentShape(Rectangle())
+
+            Button {
+                isShowingTagRanking = true
+            } label: {
+                ZStack {
+                    Color.clear
+                    Group {
+                        if isLoading || summary.slices.isEmpty {
+                            tagDistributionStatus(isLoading: isLoading)
+                        } else {
+                            tagDistributionOverview(summary: summary)
+                        }
+                    }
+                    .allowsHitTesting(false)
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("tag-statistics-ranking-link")
-                .accessibilityHint("打开所有观看类型的排行")
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("查看观看类型排行")
+            .accessibilityIdentifier("tag-statistics-overview-link")
         }
         .padding(14)
         .background(Color(uiColor: .secondarySystemGroupedBackground))
@@ -1765,25 +1821,16 @@ private struct StatsView: View {
         let remaining = summary.slices.dropFirst(leading.count).reduce(0) { $0 + $1.proportion }
         let peak = proportions.first ?? 1
 
-        return VStack(alignment: .trailing, spacing: 10) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 14) {
-                    TagDistributionDonut(workCount: summary.workCount, proportions: proportions, remaining: remaining)
-                    tagDistributionBars(leading, peak: peak)
-                        .frame(minWidth: 116)
-                }
-                VStack(spacing: 12) {
-                    TagDistributionDonut(workCount: summary.workCount, proportions: proportions, remaining: remaining)
-                    tagDistributionBars(leading, peak: peak)
-                }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 14) {
+                TagDistributionDonut(workCount: summary.workCount, proportions: proportions, remaining: remaining)
+                tagDistributionBars(leading, peak: peak)
+                    .frame(minWidth: 116)
             }
-            HStack(spacing: 5) {
-                Text("全部 \(summary.slices.count) 个标签")
-                Image(systemName: "chevron.right")
-                    .accessibilityHidden(true)
+            VStack(spacing: 12) {
+                TagDistributionDonut(workCount: summary.workCount, proportions: proportions, remaining: remaining)
+                tagDistributionBars(leading, peak: peak)
             }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.tint)
         }
         .frame(maxWidth: .infinity)
     }
@@ -1897,6 +1944,15 @@ private struct StatsView: View {
             }
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(isPresented: $isShowingTagRanking) {
+                TagStatisticsRankingView(
+                    summary: tagStatisticsSummary,
+                    periodTitle: tagStatisticsPeriod == .year(selectedStatisticsYear)
+                        ? "\(selectedStatisticsYear)年"
+                        : tagStatisticsPeriod.title,
+                    isLoading: isLoadingTagStatistics
+                )
+            }
             .fullScreenCover(item: $selectedFilter) { filter in
                 NavigationStack {
                     FilteredSeriesView(filter: filter)
@@ -1982,10 +2038,14 @@ private struct TagDistributionDonut: View {
 private struct TagStatisticsRankingView: View {
     let summary: TagStatisticsSummary
     let periodTitle: String
+    let isLoading: Bool
 
     var body: some View {
         Group {
-            if summary.slices.isEmpty {
+            if isLoading {
+                ProgressView("正在整理观看类型")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if summary.slices.isEmpty {
                 ContentUnavailableView(
                     "暂无观看类型",
                     systemImage: "chart.bar.xaxis",
