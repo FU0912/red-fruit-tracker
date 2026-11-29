@@ -4,6 +4,7 @@ import CryptoKit
 import ImageIO
 import SwiftData
 import SwiftUI
+import UniformTypeIdentifiers
 @preconcurrency import UIKit
 
 extension Notification.Name {
@@ -168,6 +169,10 @@ struct RootView: View {
     @MainActor
     private func exportBackup() {
         guard !isCreatingBackup else { return }
+        guard BackupDestination.manual.isConfigured else {
+            backupSettings = .manual
+            return
+        }
         isCreatingBackup = true
         Task { @MainActor in
             defer { isCreatingBackup = false }
@@ -179,7 +184,7 @@ struct RootView: View {
                 lastFileBackupTimestamp = archive.exportedAt.timeIntervalSince1970
                 showBackupSuccessToast("备份成功")
             } catch {
-                fileBackupFeedback = "导出失败：\(error.localizedDescription)\n请检查「导出备份设置」中的保存位置。"
+                fileBackupFeedback = "导出失败：\(error.localizedDescription)\n请检查「手动备份设置」中的保存位置。"
             }
         }
     }
@@ -387,17 +392,10 @@ private struct BackupSettingsView: View {
     let destination: BackupDestination
 
     @State private var locationName: String?
+    @State private var isChoosingFolder = false
     @State private var isWorking = false
     @State private var message: String?
     @State private var errorMessage: String?
-    @State private var pickerError: String?
-    @State private var stagedBackup: StagedBackup?
-
-    private struct StagedBackup: Identifiable {
-        let file: URL
-        let date: Date
-        var id: URL { file }
-    }
 
     init(destination: BackupDestination) {
         self.destination = destination
@@ -417,18 +415,16 @@ private struct BackupSettingsView: View {
                 }
 
                 Section {
-                    Button("选用本机备份文件夹") { selectLocalFolder() }
-                        .accessibilityIdentifier("backup-use-local-folder")
-                    Button("选择或更改保存位置") { prepareExternalBackup() }
-                        .accessibilityIdentifier("backup-choose-location")
-                } header: {
-                    Text("保存位置")
+                    Button(locationName == nil ? "选择备份文件夹" : "更改备份文件夹") {
+                        isChoosingFolder = true
+                    }
+                    .accessibilityIdentifier("backup-choose-location")
                 } footer: {
-                    Text("要存到 iCloud 云盘，进入目标文件夹后点右上角「存储」或「保存」。空文件夹也可以。以后会更新这里的「最新」文件，并在本机保留带日期的副本。")
+                    Text("在 iCloud 云盘的「漫剧记录」下选定 \(destination.suggestedFolderName)，也可以选择其他文件夹。选定后会在该目录保存第一份备份。")
                 }
                 if destination == .automatic {
                     Section {
-                        Text("设置后立即保存第一份。之后每天由 iOS 安排备份，打开 App 时也会补做当天尚未完成的备份。")
+                        Text("之后每天由 iOS 安排备份。打开 App 时也会补做当天尚未完成的备份。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -454,14 +450,8 @@ private struct BackupSettingsView: View {
             }
         }
         .interactiveDismissDisabled(isWorking)
-        .sheet(item: $stagedBackup, onDismiss: {
-            errorMessage = pickerError
-            pickerError = nil
-        }) { staged in
-            BackupDocumentPicker(exporting: staged.file) { result in
-                finishExternalBackup(result, staged: staged)
-            }
-            .interactiveDismissDisabled()
+        .fileImporter(isPresented: $isChoosingFolder, allowedContentTypes: [.folder]) { result in
+            selectFolder(result)
         }
         .alert("设置备份位置失败", isPresented: Binding(
             get: { errorMessage != nil },
@@ -474,62 +464,22 @@ private struct BackupSettingsView: View {
     }
 
     @MainActor
-    private func selectLocalFolder() {
-        if destination == .manual {
-            destination.selectLocalFolder()
-            locationName = destination.locationName
-            message = "已设为本机备份文件夹"
-            return
-        }
-
+    private func selectFolder(_ result: Result<URL, Error>) {
         let target = destination
         isWorking = true
         Task { @MainActor in
             defer { isWorking = false }
             do {
+                let folder = try result.get()
                 let archive = try LibraryBackupArchive.export(from: modelContext)
                 try await Task.detached(priority: .userInitiated) {
-                    try target.write(archive, locally: true)
+                    try target.selectFolder(folder, firstBackup: archive)
                 }.value
-                target.selectLocalFolder()
                 recordSuccess(at: archive.exportedAt)
             } catch {
-                errorMessage = error.localizedDescription
-            }
-        }
-    }
-
-    @MainActor
-    private func prepareExternalBackup() {
-        let target = destination
-        isWorking = true
-        Task { @MainActor in
-            defer { isWorking = false }
-            do {
-                let archive = try LibraryBackupArchive.export(from: modelContext)
-                let file = try await Task.detached(priority: .userInitiated) {
-                    try target.prepareExport(archive)
-                }.value
-                stagedBackup = StagedBackup(file: file, date: archive.exportedAt)
-            } catch {
-                errorMessage = error.localizedDescription
-            }
-        }
-    }
-
-    @MainActor
-    private func finishExternalBackup(_ result: Result<URL, Error>, staged: StagedBackup) {
-        defer {
-            try? FileManager.default.removeItem(at: staged.file.deletingLastPathComponent())
-            stagedBackup = nil
-        }
-        do {
-            let url = try result.get()
-            try destination.selectSavedFile(url)
-            recordSuccess(at: staged.date)
-        } catch {
-            if (error as? CocoaError)?.code != .userCancelled {
-                pickerError = error.localizedDescription
+                if (error as? CocoaError)?.code != .userCancelled {
+                    errorMessage = error.localizedDescription
+                }
             }
         }
     }
@@ -981,7 +931,7 @@ private struct LibraryHeader: View {
                     Button {
                         onBackupSettings(.manual)
                     } label: {
-                        Label("导出备份设置", systemImage: "gearshape")
+                        Label("手动备份设置", systemImage: "gearshape")
                     }
                     Button(action: onImportBackup) {
                         Label("从文件恢复", systemImage: "square.and.arrow.down")
