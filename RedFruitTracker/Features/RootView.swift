@@ -388,17 +388,26 @@ struct RootView: View {
 private struct BackupSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     let destination: BackupDestination
-    @State private var browser: BackupFolderBrowser?
+    @State private var isChoosingFolder = false
+    @State private var selection: BackupDestination.FolderSelection?
+    @State private var isReadingFolder = false
     @State private var errorMessage: String?
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("当前备份路径") {
-                    Text(destination.locationName ?? "尚未设置")
+                    Text(selection?.name ?? destination.locationName ?? "尚未设置")
                 }
-                Button(destination.isConfigured ? "更换备份路径" : "选择备份路径", action: chooseFolder)
-                    .accessibilityIdentifier("backup-choose-location")
+                Button(destination.isConfigured || selection != nil ? "更换备份路径" : "选择备份路径") {
+                    errorMessage = nil
+                    isChoosingFolder = true
+                }
+                .disabled(isReadingFolder)
+                .accessibilityIdentifier("backup-choose-location")
+                if isReadingFolder {
+                    ProgressView("正在读取目录授权")
+                }
                 if let errorMessage {
                     Text(errorMessage)
                         .foregroundStyle(.red)
@@ -409,33 +418,53 @@ private struct BackupSettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
+                        .disabled(isReadingFolder)
                 }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成", action: saveSelection)
+                        .disabled(isReadingFolder || selection == nil)
+                }
+            }
+        }
+        .interactiveDismissDisabled(isReadingFolder)
+        .sheet(isPresented: $isChoosingFolder) {
+            BackupDocumentPicker(choosesFolder: true, onResult: receiveFolder)
+        }
+    }
+
+    private func receiveFolder(_ result: Result<URL, Error>) {
+        switch result {
+        case .success(let folder):
+            let holdsAccess = folder.startAccessingSecurityScopedResource()
+            isChoosingFolder = false
+            selection = nil
+            isReadingFolder = true
+            Task { @MainActor in
+                defer { isReadingFolder = false }
+                do {
+                    selection = try await Task.detached(priority: .userInitiated) {
+                        defer { if holdsAccess { folder.stopAccessingSecurityScopedResource() } }
+                        return try BackupDestination.FolderSelection(folder: folder, holdsAccess: holdsAccess)
+                    }.value
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
+            }
+        case .failure(let error):
+            isChoosingFolder = false
+            if (error as? CocoaError)?.code != .userCancelled {
+                errorMessage = error.localizedDescription
             }
         }
     }
 
-    private func chooseFolder() {
-        errorMessage = nil
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        guard let window = scenes.lazy.filter({ $0.activationState == .foregroundActive })
-            .compactMap({ $0.windows.first(where: \.isKeyWindow) }).first else {
-            errorMessage = "目前无法显示文件夹列表，请再试一次。"
-            return
+    private func saveSelection() {
+        guard let selection else { return }
+        destination.saveFolder(selection)
+        if destination == .automatic {
+            AutomaticFileBackupService.scheduleNextRun()
         }
-
-        browser = BackupFolderBrowser(over: window) { folder in
-            defer { browser = nil }
-            guard let folder else { return }
-            do {
-                try destination.saveFolder(folder)
-                if destination == .automatic {
-                    AutomaticFileBackupService.scheduleNextRun()
-                }
-                dismiss()
-            } catch {
-                errorMessage = error.localizedDescription
-            }
-        }
+        dismiss()
     }
 }
 
@@ -464,8 +493,6 @@ private struct LibraryView: View {
 
     @AppStorage("redFruitTracker.officialRatingTrendCleaned") private var didClearLegacyRatingTrend = false
     @State private var searchText = ""
-    @State private var selectedTags = Set<String>()
-    @State private var isShowingLibrarySearch = false
     @State private var isRefreshingAll = false
     @State private var refreshProgress = BatchRefreshProgress(total: 0)
     @State private var refreshTask: Task<Void, Never>?
@@ -476,22 +503,14 @@ private struct LibraryView: View {
     @State private var deletionErrorMessage: String?
 
     private var visibleSeries: [SeriesRecord] {
-        series.filter { item in
-            let matchesText = LibrarySearch.matches(title: item.title, tags: item.tagsText, intro: item.intro, query: searchText)
-            let matchesTags = selectedTags.isEmpty || selectedTags.allSatisfy { selectedTag in
-                tagValues(item.tagsText).contains { availableTag in
-                    availableTag.localizedCaseInsensitiveCompare(selectedTag) == .orderedSame
-                }
-            }
-            return matchesText && matchesTags
+        series.filter {
+            LibrarySearch.matches(title: $0.title, tags: $0.tagsText, intro: $0.intro, query: searchText)
         }
     }
 
-    private var allTags: [String] {
-        Array(Set(series.flatMap { tagValues($0.tagsText) })).sorted()
-    }
-
     var body: some View {
+        let visibleSeries = visibleSeries
+        let isSearching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let seasonsBySeries = Dictionary(grouping: seasons, by: \.sourceSeriesID)
         let personalBySeries = Dictionary(
             personalRecords.map { ($0.sourceSeriesID, $0) },
@@ -500,7 +519,7 @@ private struct LibraryView: View {
 
         NavigationStack {
             Group {
-                if visibleSeries.isEmpty {
+                if series.isEmpty {
                     VStack(spacing: 0) {
                         LibraryHeader(
                             searchText: $searchText,
@@ -511,12 +530,10 @@ private struct LibraryView: View {
                             onRefreshAll: refreshAllMetadata,
                             onExportBackup: onExportBackup,
                             onImportBackup: onImportBackup,
-                            onBackupSettings: onBackupSettings,
-                            onOpenSearch: { isShowingLibrarySearch = true },
-                            selectedTags: $selectedTags
+                            onBackupSettings: onBackupSettings
                         )
                         LibraryEmptyState(
-                            isSearching: !searchText.isEmpty || !selectedTags.isEmpty,
+                            isSearching: isSearching,
                             onClipboardImport: onImportFromClipboard,
                             onCustomAdd: onAdd
                         )
@@ -532,9 +549,7 @@ private struct LibraryView: View {
                             onRefreshAll: refreshAllMetadata,
                             onExportBackup: onExportBackup,
                             onImportBackup: onImportBackup,
-                            onBackupSettings: onBackupSettings,
-                            onOpenSearch: { isShowingLibrarySearch = true },
-                            selectedTags: $selectedTags
+                            onBackupSettings: onBackupSettings
                         )
                             .listRowInsets(EdgeInsets())
                             .listRowSeparator(.hidden)
@@ -545,6 +560,16 @@ private struct LibraryView: View {
                                 .listRowInsets(EdgeInsets())
                                 .listRowSeparator(.hidden)
                                 .listRowBackground(Color.clear)
+                        }
+
+                        if visibleSeries.isEmpty {
+                            LibraryEmptyState(
+                                isSearching: isSearching,
+                                onClipboardImport: onImportFromClipboard,
+                                onCustomAdd: onAdd
+                            )
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
                         }
 
                         ForEach(visibleSeries) { item in
@@ -569,6 +594,7 @@ private struct LibraryView: View {
                         }
                     }
                     .listStyle(.plain)
+                    .scrollDismissesKeyboard(.interactively)
                     .scrollContentBackground(.hidden)
                     .padding(.top, 6)
                     .accessibilityIdentifier("library-list")
@@ -615,14 +641,6 @@ private struct LibraryView: View {
             .navigationDestination(item: $selectedSeries) { series in
                 SeriesDetailView(series: series)
             }
-            .navigationDestination(isPresented: $isShowingLibrarySearch) {
-                LibraryTagSearchView(
-                    searchText: $searchText,
-                    tags: allTags,
-                    selectedTags: $selectedTags,
-                    matchingCount: visibleSeries.count
-                )
-            }
             .alert("删除这部漫剧？", isPresented: Binding(
                 get: { seriesToDelete != nil },
                 set: { if !$0 { seriesToDelete = nil } }
@@ -664,9 +682,7 @@ private struct LibraryView: View {
             .onReceive(NotificationCenter.default.publisher(for: .applyLibraryTagSearch)) { notification in
                 guard let tag = notification.object as? String else { return }
                 searchText = "#\(tag)"
-                selectedTags = [tag]
                 selectedSeries = nil
-                isShowingLibrarySearch = false
             }
             .onChange(of: requestedSeriesID) { _, sourceID in
                 guard let sourceID,
@@ -826,8 +842,7 @@ private struct LibraryHeader: View {
     let onExportBackup: () -> Void
     let onImportBackup: () -> Void
     let onBackupSettings: (BackupDestination) -> Void
-    let onOpenSearch: () -> Void
-    @Binding var selectedTags: Set<String>
+    @FocusState private var isSearchFocused: Bool
 
     private var lastBackupText: String {
         guard lastBackupTimestamp > 0 else { return "尚无备份" }
@@ -952,34 +967,30 @@ private struct LibraryHeader: View {
             }
 
             HStack(spacing: 8) {
-                Button(action: onOpenSearch) {
-                    HStack(spacing: 10) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(.secondary)
-                        Text(searchText.isEmpty ? "搜索作品名、简介或标签" : searchText)
-                            .foregroundStyle(searchText.isEmpty ? Color.secondary : Color.primary)
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("library-search-field")
-                .accessibilityLabel("搜索作品名、简介或标签")
+                Image(systemName: "magnifyingglass")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
 
-                if !searchText.isEmpty || !selectedTags.isEmpty {
+                TextField("搜索作品名、简介或标签", text: $searchText)
+                    .textFieldStyle(.plain)
+                    .textInputAutocapitalization(.never)
+                    .submitLabel(.search)
+                    .focused($isSearchFocused)
+                    .onSubmit { isSearchFocused = false }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .accessibilityIdentifier("library-search-field")
+
+                if !searchText.isEmpty {
                     Button {
                         searchText = ""
-                        selectedTags.removeAll()
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
                     .frame(width: 36, height: 44)
-                    .accessibilityLabel("清除搜索和标签筛选")
+                    .accessibilityLabel("清除搜索")
                 }
             }
             .padding(.horizontal, 14)

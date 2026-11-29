@@ -29,29 +29,32 @@ enum BackupDestination: String, Identifiable, Sendable {
             ?? "原自动备份文件夹"
     }
 
-    func saveFolder(_ folder: URL) throws {
-        let bookmark: Data
-        do {
-            let hasAccess = folder.startAccessingSecurityScopedResource()
-            defer { if hasAccess { folder.stopAccessingSecurityScopedResource() } }
-            guard hasAccess || Self.isInAppDocuments(folder) else { throw DestinationError.accessDenied }
+    struct FolderSelection: Sendable {
+        let name: String
+        fileprivate let bookmark: Data
+
+        init(folder: URL, holdsAccess: Bool) throws {
+            guard holdsAccess || BackupDestination.isInAppDocuments(folder) else {
+                throw DestinationError.accessDenied
+            }
+
+            guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+                throw DestinationError.notDirectory
+            }
             bookmark = try folder.bookmarkData(
                 options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil
             )
+            name = [folder.deletingLastPathComponent().lastPathComponent, folder.lastPathComponent]
+                .filter { !$0.isEmpty }
+                .joined(separator: " / ")
         }
+    }
 
-        let resolvedFolder = try Self.resolve(bookmark)
-        let hasAccess = resolvedFolder.startAccessingSecurityScopedResource()
-        defer { if hasAccess { resolvedFolder.stopAccessingSecurityScopedResource() } }
-        guard hasAccess || Self.isInAppDocuments(resolvedFolder) else { throw DestinationError.accessDenied }
-        guard try resolvedFolder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
-            throw DestinationError.notDirectory
-        }
-
-        let name = [folder.deletingLastPathComponent().lastPathComponent, folder.lastPathComponent]
-            .filter { !$0.isEmpty }
-            .joined(separator: " / ")
-        UserDefaults.standard.set(["name": name, "folderBookmark": bookmark], forKey: settingsKey)
+    func saveFolder(_ selection: FolderSelection) {
+        UserDefaults.standard.set(
+            ["name": selection.name, "folderBookmark": selection.bookmark],
+            forKey: settingsKey
+        )
     }
 
     func write(_ archive: LibraryBackupArchive, calendar: Calendar = .autoupdatingCurrent) throws {

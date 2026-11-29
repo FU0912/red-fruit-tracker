@@ -587,14 +587,14 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(RatingScale.fromLegacyFiveStar(8), 8)
     }
 
-    func testLibrarySearchUsesHashPrefixForTagsOnly() {
+    func testLibrarySearchMatchesPlainTagsAndUsesHashForExactTags() {
         XCTAssertTrue(LibrarySearch.matches(
             title: "恋爱作品",
             tags: "修仙,恋爱",
             intro: "一段故事",
             query: "恋爱"
         ))
-        XCTAssertFalse(LibrarySearch.matches(
+        XCTAssertTrue(LibrarySearch.matches(
             title: "无关作品",
             tags: "恋爱",
             intro: "没有关键词",

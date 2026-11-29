@@ -922,6 +922,11 @@ private struct RelatedScreenshotSection: View {
     @State private var isShowingViewer = false
     @State private var viewerIndex = 0
     @State private var notice: String?
+    @State private var dragToken = UUID().uuidString
+    @State private var draggedIndex: Int?
+    @State private var draggedArchive: Data?
+
+    private let thumbnailWidth: CGFloat = 132
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -988,20 +993,23 @@ private struct RelatedScreenshotSection: View {
                                 Image(uiImage: image)
                                     .resizable()
                                     .scaledToFit()
-                                    .frame(width: 132)
+                                    .frame(width: thumbnailWidth)
                                     .frame(maxHeight: 184)
                                     .background(DetailTheme.cell, in: RoundedRectangle(cornerRadius: 12))
                                     .clipShape(RoundedRectangle(cornerRadius: 12))
                                     .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.16)) }
                             }
                             .buttonStyle(.plain)
-                            .contextMenu {
-                                Button { saveToPhotos(data) } label: {
-                                    Label("保存到相册", systemImage: "square.and.arrow.down")
-                                }
-                                Button(role: .destructive) { deleteScreenshot(at: index) } label: {
-                                    Label("删除", systemImage: "trash")
-                                }
+                            .onDrag {
+                                draggedIndex = index
+                                draggedArchive = series.relatedScreenshotData
+                                return NSItemProvider(object: dragToken as NSString)
+                            }
+                            .dropDestination(for: String.self) { items, location in
+                                guard items == [dragToken], let draggedIndex,
+                                      draggedArchive == series.relatedScreenshotData else { return false }
+                                let destination = index + (location.x >= thumbnailWidth / 2 ? 1 : 0)
+                                return moveScreenshot(from: draggedIndex, to: destination)
                             }
                             .accessibilityLabel("展开相关截图 \(index + 1)")
                             .accessibilityIdentifier("related-screenshot-preview-\(index)")
@@ -1046,21 +1054,55 @@ private struct RelatedScreenshotSection: View {
     private func importScreenshot() async {
         guard !pickerItems.isEmpty else { return }
         do {
-            var images = screenshotData
+            let availableSlots = RelatedScreenshotImage.maximumCount - screenshotData.count
+            guard availableSlots > 0 else {
+                pickerItems = []
+                notice = "相关截图已达上限。"
+                return
+            }
+            var addedImages: [Data] = []
             for item in pickerItems.prefix(RelatedScreenshotImage.maximumCount) {
                 guard let data = try await item.loadTransferable(type: Data.self),
                       let normalizedData = await RelatedScreenshotImage.normalizedData(from: data) else {
                     continue
                 }
-                images.append(normalizedData)
-                if images.count == RelatedScreenshotImage.maximumCount { break }
+                addedImages.append(normalizedData)
+                if addedImages.count == availableSlots { break }
             }
-            guard !images.isEmpty else { throw RelatedScreenshotImageError.invalidImage }
+            guard !addedImages.isEmpty else { throw RelatedScreenshotImageError.invalidImage }
+            let images = Array((screenshotData + addedImages).prefix(RelatedScreenshotImage.maximumCount))
             series.relatedScreenshotData = RelatedScreenshotImage.archivedData(from: images)
             try modelContext.saveAndNotifyCloudBackup()
             self.pickerItems = []
         } catch {
             notice = error.localizedDescription
+        }
+    }
+
+    private func moveScreenshot(from index: Int, to destination: Int) -> Bool {
+        draggedIndex = nil
+        draggedArchive = nil
+        var images = screenshotData
+        guard images.indices.contains(index), (0...images.count).contains(destination) else { return false }
+        let insertionIndex = destination > index ? destination - 1 : destination
+        guard insertionIndex != index else { return true }
+
+        let image = images.remove(at: index)
+        images.insert(image, at: insertionIndex)
+
+        let previousArchive = series.relatedScreenshotData
+        guard let archive = RelatedScreenshotImage.archivedData(from: images) else {
+            notice = "截图顺序保存失败。"
+            return false
+        }
+        series.relatedScreenshotData = archive
+        do {
+            try modelContext.saveAndNotifyCloudBackup()
+            return true
+        } catch {
+            series.relatedScreenshotData = previousArchive
+            notice = error.localizedDescription
+            return false
         }
     }
 

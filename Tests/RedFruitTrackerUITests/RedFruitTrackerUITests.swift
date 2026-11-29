@@ -6,7 +6,7 @@ final class RedFruitTrackerUITests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
 
-        XCTAssertTrue(app.buttons["library-search-field"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.textFields["library-search-field"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["file-backup-menu"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["cloud-backup-status"].exists)
         XCTAssertEqual(app.state, .runningForeground)
@@ -32,7 +32,7 @@ final class RedFruitTrackerUITests: XCTestCase {
         app.launch()
 
         XCTAssertTrue(app.staticTexts["library-header-title"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["library-search-field"].exists)
+        XCTAssertTrue(app.textFields["library-search-field"].exists)
         XCTAssertTrue(app.staticTexts["还没有记录"].waitForExistence(timeout: 5))
         let emptyAdd = app.buttons["empty-add-series-button"].firstMatch
         XCTAssertTrue(emptyAdd.exists)
@@ -61,8 +61,8 @@ final class RedFruitTrackerUITests: XCTestCase {
         app.launchArguments = ["--ui-testing", "--ui-testing-fixture", "--ui-testing-refresh"]
         app.launch()
 
-        let searchButton = app.buttons["library-search-field"]
-        XCTAssertTrue(searchButton.waitForExistence(timeout: 5))
+        let searchField = app.textFields["library-search-field"]
+        XCTAssertTrue(searchField.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["file-backup-menu"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["cloud-backup-status"].exists)
         let title = app.staticTexts["library-header-title"]
@@ -70,10 +70,12 @@ final class RedFruitTrackerUITests: XCTestCase {
         let progress = app.descendants(matching: .any)["library-refresh-progress"]
         XCTAssertFalse(progress.exists)
 
-        searchButton.tap()
-        XCTAssertTrue(app.navigationBars["搜索作品"].waitForExistence(timeout: 5))
+        searchField.tap()
+        XCTAssertFalse(app.navigationBars["搜索作品"].exists)
+        searchField.typeText("no-such-work")
+        XCTAssertTrue(app.staticTexts["没有匹配的作品"].waitForExistence(timeout: 5))
+        searchField.typeText("\n")
         XCTAssertFalse(progress.exists)
-        app.navigationBars.buttons.element(boundBy: 0).tap()
 
         let refreshButton = app.buttons["library-refresh-button"]
         XCTAssertTrue(refreshButton.waitForExistence(timeout: 5))
@@ -91,7 +93,7 @@ final class RedFruitTrackerUITests: XCTestCase {
         app.launch()
 
         XCTAssertTrue(app.staticTexts["library-header-title"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["library-search-field"].exists)
+        XCTAssertTrue(app.textFields["library-search-field"].exists)
         XCTAssertFalse(app.navigationBars["漫剧记录"].exists)
 
         let title = app.staticTexts["反派二代目，女主全都坏掉了"].firstMatch
@@ -110,7 +112,7 @@ final class RedFruitTrackerUITests: XCTestCase {
         XCTAssertTrue(libraryList.exists)
         libraryList.swipeUp()
         XCTAssertFalse(app.staticTexts["library-header-title"].isHittable)
-        XCTAssertFalse(app.buttons["library-search-field"].isHittable)
+        XCTAssertFalse(app.textFields["library-search-field"].isHittable)
         libraryList.swipeDown()
         XCTAssertTrue(app.staticTexts["library-header-title"].waitForExistence(timeout: 5))
 
@@ -215,7 +217,7 @@ final class RedFruitTrackerUITests: XCTestCase {
 
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.staticTexts["library-header-title"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["library-search-field"].exists)
+        XCTAssertTrue(app.textFields["library-search-field"].exists)
         XCTAssertFalse(app.navigationBars["漫剧记录"].exists)
         XCTAssertTrue(app.staticTexts["反派二代目，女主全都坏掉了"].firstMatch.exists)
 

@@ -34,6 +34,7 @@ enum LibrarySearch {
 
         return title.localizedCaseInsensitiveContains(keyword)
             || intro.localizedCaseInsensitiveContains(keyword)
+            || tags.localizedCaseInsensitiveContains(keyword)
     }
 }
 
