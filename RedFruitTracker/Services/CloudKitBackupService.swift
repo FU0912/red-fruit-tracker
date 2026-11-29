@@ -286,6 +286,11 @@ struct LibraryBackupArchive: Codable, Equatable, Sendable {
     let officialSnapshots: [OfficialSnapshotBackupRecord]
     let importInboxItems: [ImportInboxBackupRecord]
     let updateNotifications: [UpdateNotificationBackupRecord]
+    private var coverImages: [String: Data]?
+
+    private var coverURLs: Set<String> {
+        Set(series.flatMap { [$0.coverURL, $0.originalCoverURL].compactMap(CoverDiskCache.key(for:)) })
+    }
 
     var recordCount: Int {
         series.count
@@ -365,10 +370,21 @@ struct LibraryBackupArchive: Codable, Equatable, Sendable {
     }
 
     func encodedData() throws -> Data {
+        var archive = self
+        var assets = coverImages ?? [:]
+        for url in coverURLs where assets[url] == nil {
+            assets[url] = CoverDiskCache.data(for: url)
+        }
+        archive.coverImages = assets.isEmpty ? nil : assets
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return try encoder.encode(self)
+        return try encoder.encode(archive)
+    }
+
+    func restoreCoverImages() {
+        guard let coverImages else { return }
+        CoverDiskCache.restore(coverImages, for: coverURLs)
     }
 
     static func decode(_ data: Data) throws -> Self {
@@ -934,6 +950,7 @@ final class CloudKitBackupCoordinator: ObservableObject {
             if archive.recordCount == 0, let remote,
                let restoredData = try await data(for: remote) {
                 let restored = try LibraryBackupArchive.decode(restoredData)
+                await Task.detached(priority: .utility) { restored.restoreCoverImages() }.value
                 try restored.restore(into: context)
                 try context.saveAndNotifyCloudBackup()
                 state = .synced(.now)

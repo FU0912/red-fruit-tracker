@@ -31,33 +31,16 @@ enum BackupDestination: String, Identifiable, Sendable {
             ?? "原自动备份文件夹"
     }
 
-    func selectFolder(_ folder: URL, firstBackup archive: LibraryBackupArchive) throws {
-        let bookmark = try Self.makeBookmark(for: folder)
-        // Verify the saved grant is sufficient before switching the configured destination.
-        try writeSnapshot(archive, to: bookmark, calendar: .autoupdatingCurrent)
-        UserDefaults.standard.set(["name": folder.lastPathComponent, "folderBookmark": bookmark], forKey: settingsKey)
-    }
-
-    func prepareSave(_ archive: LibraryBackupArchive, in stagingFolder: URL) throws -> URL {
-        let data = try archive.encodedData()
-        try FileManager.default.createDirectory(at: stagingFolder, withIntermediateDirectories: true)
-        let file = stagingFolder.appendingPathComponent("\(filenamePrefix)_最新.json")
-        try data.write(to: file, options: .atomic)
-        return file
-    }
-
-    func selectSavedFile(_ file: URL) throws {
-        let bookmark = try Self.makeBookmark(for: file)
-        let target = try Self.resolve(bookmark)
-        let other = self == .manual ? Self.automatic : Self.manual
-        if let otherBookmark = other.fileBookmark,
-           let otherFile = try? Self.resolve(otherBookmark),
-           target.standardizedFileURL.path == otherFile.standardizedFileURL.path {
-            throw DestinationError.sharedFile
+    func selectFolder(_ folder: URL) throws {
+        guard folder.startAccessingSecurityScopedResource() else { throw DestinationError.accessDenied }
+        defer { folder.stopAccessingSecurityScopedResource() }
+        guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+            throw DestinationError.notDirectory
         }
-        try Self.withWritableFile(target) { _ in }
-        let name = "\(file.deletingLastPathComponent().lastPathComponent) / \(file.lastPathComponent)"
-        UserDefaults.standard.set(["name": name, "fileBookmark": bookmark], forKey: settingsKey)
+        let bookmark = try folder.bookmarkData(
+            options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil
+        )
+        UserDefaults.standard.set(["name": folder.lastPathComponent, "folderBookmark": bookmark], forKey: settingsKey)
     }
 
     func write(_ archive: LibraryBackupArchive, calendar: Calendar = .autoupdatingCurrent) throws {
@@ -89,21 +72,15 @@ enum BackupDestination: String, Identifiable, Sendable {
             throw DestinationError.notDirectory
         }
 
-        let file = snapshotURL(in: folder, date: archive.exportedAt, calendar: calendar)
         var coordinationError: NSError?
         var result: Result<Void, Error>?
-        NSFileCoordinator().coordinate(writingItemAt: file, options: [], error: &coordinationError) { url in
-            result = Result { try data.write(to: url, options: .atomic) }
+        NSFileCoordinator().coordinate(writingItemAt: folder, options: [], error: &coordinationError) { directory in
+            let file = snapshotURL(in: directory, date: archive.exportedAt, calendar: calendar)
+            result = Result { try data.write(to: file, options: .atomic) }
         }
         if let coordinationError { throw coordinationError }
         guard let result else { throw CocoaError(.fileWriteUnknown) }
         try result.get()
-    }
-
-    private static func makeBookmark(for url: URL) throws -> Data {
-        let hasAccess = url.startAccessingSecurityScopedResource()
-        defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
-        return try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
     }
 
     private static func withWritableFile(_ file: URL, perform: (FileHandle) throws -> Void) throws {
@@ -142,14 +119,14 @@ enum BackupDestination: String, Identifiable, Sendable {
         case notConfigured
         case notDirectory
         case permissionExpired
-        case sharedFile
+        case accessDenied
 
         var errorDescription: String? {
             switch self {
             case .notConfigured: return "请先设置备份位置。"
             case .notDirectory: return "请选择一个文件夹。"
             case .permissionExpired: return "备份位置的授权已失效，请重新设置。"
-            case .sharedFile: return "这个备份文件已被另一种备份使用，请选择其他保存位置。"
+            case .accessDenied: return "iOS 未授予所选文件夹的访问权限。"
             }
         }
     }

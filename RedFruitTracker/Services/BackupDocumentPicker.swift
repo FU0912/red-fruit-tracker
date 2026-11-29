@@ -6,7 +6,6 @@ struct BackupDocumentPicker: UIViewControllerRepresentable {
     enum Mode {
         case restore
         case chooseFolder
-        case saveBackup(URL)
     }
 
     var mode: Mode = .restore
@@ -23,9 +22,6 @@ struct BackupDocumentPicker: UIViewControllerRepresentable {
             picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
         case .chooseFolder:
             picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
-        case .saveBackup(let file):
-            // Moving returns a security-scoped URL for the saved document.
-            picker = UIDocumentPickerViewController(forExporting: [file], asCopy: false)
         }
         picker.delegate = context.coordinator
         picker.allowsMultipleSelection = false

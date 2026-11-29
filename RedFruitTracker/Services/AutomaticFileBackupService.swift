@@ -6,6 +6,7 @@ enum AutomaticFileBackupService {
     static let taskIdentifier = "com.f.redfruittracker.automatic-file-backup"
     static let statusKey = "redFruitTracker.automaticFileBackupStatus"
     private static let lastBackupDayKey = "redFruitTracker.automaticFileBackupLastDay"
+    @MainActor private static var isWriting = false
 
     static func register(container: ModelContainer) {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: taskIdentifier, using: nil) { task in
@@ -38,22 +39,43 @@ enum AutomaticFileBackupService {
     }
 
     @MainActor
-    static func runIfDue(context: ModelContext, now: Date = .now, calendar: Calendar = .autoupdatingCurrent) {
+    static func runIfDue(
+        context: ModelContext,
+        now: Date = .now,
+        calendar: Calendar = .autoupdatingCurrent
+    ) async {
         guard UserDefaults.standard.string(forKey: lastBackupDayKey) != dayKey(for: now, calendar: calendar),
-              BackupDestination.automatic.isConfigured else { return }
+              BackupDestination.automatic.isConfigured,
+              !isWriting else { return }
         do {
-            let archive = try LibraryBackupArchive.export(from: context, exportedAt: now)
-            try BackupDestination.automatic.write(archive, calendar: calendar)
-            recordSuccess(at: now, calendar: calendar)
+            try await writeBackup(context: context, now: now, calendar: calendar)
         } catch {
             UserDefaults.standard.set("自动备份失败：\(error.localizedDescription)", forKey: statusKey)
         }
     }
 
+    @MainActor
+    static func writeBackup(
+        context: ModelContext,
+        now: Date = .now,
+        calendar: Calendar = .autoupdatingCurrent
+    ) async throws {
+        guard !isWriting else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: "已有自动备份正在进行。"])
+        }
+        isWriting = true
+        defer { isWriting = false }
+        let archive = try LibraryBackupArchive.export(from: context, exportedAt: now)
+        try await Task.detached(priority: .utility) {
+            try BackupDestination.automatic.write(archive, calendar: calendar)
+        }.value
+        recordSuccess(at: now, calendar: calendar)
+    }
+
     private static func run(_ task: BGTask, container: ModelContainer) {
         scheduleNextRun()
         let operation = Task { @MainActor in
-            runIfDue(context: container.mainContext)
+            await runIfDue(context: container.mainContext)
             let succeeded = UserDefaults.standard.string(forKey: lastBackupDayKey) == dayKey(for: .now, calendar: .autoupdatingCurrent)
             task.setTaskCompleted(success: succeeded)
         }

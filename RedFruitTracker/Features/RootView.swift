@@ -1,6 +1,5 @@
 import Foundation
 import Charts
-import CryptoKit
 import ImageIO
 import SwiftData
 import SwiftUI
@@ -101,7 +100,7 @@ struct RootView: View {
             refreshPendingShare()
             schedulePendingShareRetry()
             AutomaticFileBackupService.scheduleNextRun()
-            AutomaticFileBackupService.runIfDue(context: modelContext)
+            await AutomaticFileBackupService.runIfDue(context: modelContext)
             presentAutomaticBackupFailureIfNeeded()
         }
         .onChange(of: scenePhase) { _, newPhase in
@@ -109,8 +108,10 @@ struct RootView: View {
                 refreshPendingShare()
                 schedulePendingShareRetry()
                 AutomaticFileBackupService.scheduleNextRun()
-                AutomaticFileBackupService.runIfDue(context: modelContext)
-                presentAutomaticBackupFailureIfNeeded()
+                Task { @MainActor in
+                    await AutomaticFileBackupService.runIfDue(context: modelContext)
+                    presentAutomaticBackupFailureIfNeeded()
+                }
             }
         }
         .onChange(of: selectedTab) { _, newTab in
@@ -315,7 +316,9 @@ struct RootView: View {
                 }
                 do {
                     let archive = try await Task.detached(priority: .userInitiated) {
-                        try LibraryBackupArchive.decode(Data(contentsOf: url, options: .mappedIfSafe))
+                        let archive = try LibraryBackupArchive.decode(Data(contentsOf: url, options: .mappedIfSafe))
+                        archive.restoreCoverImages()
+                        return archive
                     }.value
                     do {
                         try archive.restore(into: modelContext)
@@ -386,39 +389,13 @@ private struct BackupSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @AppStorage(AutomaticFileBackupService.statusKey) private var automaticStatus = "尚未设置备份目录"
-    @AppStorage("redFruitTracker.lastFileBackupTimestamp") private var lastFileBackupTimestamp = 0.0
-
     let destination: BackupDestination
 
     @State private var locationName: String?
-    @State private var locationPicker: LocationPicker?
-    @State private var isWorking = false
+    @State private var isChoosingFolder = false
+    @State private var isWritingFirstBackup = false
     @State private var message: String?
     @State private var errorMessage: String?
-
-    private enum LocationPicker: Identifiable {
-        case save(file: URL, date: Date)
-        case folder
-
-        var id: String {
-            switch self {
-            case .save(let file, _): return file.path
-            case .folder: return "folder"
-            }
-        }
-
-        var mode: BackupDocumentPicker.Mode {
-            switch self {
-            case .save(let file, _): return .saveBackup(file)
-            case .folder: return .chooseFolder
-            }
-        }
-
-        var stagingFolder: URL? {
-            guard case .save(let file, _) = self else { return nil }
-            return file.deletingLastPathComponent()
-        }
-    }
 
     init(destination: BackupDestination) {
         self.destination = destination
@@ -438,15 +415,14 @@ private struct BackupSettingsView: View {
                 }
 
                 Section {
-                    Button("存储备份并绑定位置") { prepareBackupForSaving() }
-                        .accessibilityIdentifier("backup-choose-location")
-                    Button("选择文件夹以保留多份备份") {
-                        clearFeedback()
-                        locationPicker = .folder
+                    Button(locationName == nil ? "选择备份文件夹" : "更改备份文件夹") {
+                        message = nil
+                        errorMessage = nil
+                        isChoosingFolder = true
                     }
-                    .accessibilityIdentifier("backup-choose-folder")
+                    .accessibilityIdentifier("backup-choose-location")
                 } footer: {
-                    Text("进入 iCloud 云盘里的 \(destination.suggestedFolderName)，点右上角「存储」或「移动」。以后会更新这份备份。选择文件夹则会按日期保存多份。")
+                    Text("在 iCloud 云盘中选用 \(destination.suggestedFolderName)。选定后，设置页会立即显示文件夹名称。")
                 }
                 if destination == .automatic {
                     Section {
@@ -469,12 +445,12 @@ private struct BackupSettingsView: View {
                     }
                 }
             }
-            .disabled(isWorking)
+            .disabled(isWritingFirstBackup)
             .navigationTitle(destination.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    if isWorking {
+                    if isWritingFirstBackup {
                         ProgressView()
                     } else {
                         Button("完成") { dismiss() }
@@ -482,84 +458,40 @@ private struct BackupSettingsView: View {
                 }
             }
         }
-        .interactiveDismissDisabled(isWorking)
-        .sheet(item: $locationPicker) { picker in
-            BackupDocumentPicker(mode: picker.mode) { result in
-                finishSelection(result, picker: picker)
-            }
-            .interactiveDismissDisabled()
+        .interactiveDismissDisabled(isWritingFirstBackup)
+        .sheet(isPresented: $isChoosingFolder) {
+            BackupDocumentPicker(mode: .chooseFolder, onResult: finishFolderSelection)
         }
     }
 
     @MainActor
-    private func prepareBackupForSaving() {
-        clearFeedback()
-        let target = destination
-        let stagingFolder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        isWorking = true
+    private func finishFolderSelection(_ result: Result<URL, Error>) {
+        defer { isChoosingFolder = false }
+        do {
+            // Capture the grant while the document picker still owns its selected URL.
+            try destination.selectFolder(try result.get())
+            locationName = destination.locationName
+            message = "备份文件夹已保存"
+        } catch {
+            guard (error as? CocoaError)?.code != .userCancelled else { return }
+            let details = error as NSError
+            errorMessage = "设置失败。\(details.localizedDescription)（\(details.domain) \(details.code)）"
+            return
+        }
+
+        guard destination == .automatic else { return }
+        AutomaticFileBackupService.scheduleNextRun()
+        isWritingFirstBackup = true
         Task { @MainActor in
-            defer { isWorking = false }
+            defer { isWritingFirstBackup = false }
             do {
-                let archive = try LibraryBackupArchive.export(from: modelContext)
-                let file = try await Task.detached(priority: .userInitiated) {
-                    try target.prepareSave(archive, in: stagingFolder)
-                }.value
-                locationPicker = .save(file: file, date: archive.exportedAt)
+                try await AutomaticFileBackupService.writeBackup(context: modelContext)
+                message = "文件夹已保存，首份自动备份已写入"
             } catch {
-                try? FileManager.default.removeItem(at: stagingFolder)
-                errorMessage = "生成备份失败。\(error.localizedDescription)"
+                let details = error as NSError
+                errorMessage = "首次写入失败。\(details.localizedDescription)（\(details.domain) \(details.code)）"
             }
         }
-    }
-
-    @MainActor
-    private func finishSelection(_ result: Result<URL, Error>, picker: LocationPicker) {
-        locationPicker = nil
-        let target = destination
-        isWorking = true
-        Task { @MainActor in
-            defer {
-                isWorking = false
-                if let stagingFolder = picker.stagingFolder {
-                    try? FileManager.default.removeItem(at: stagingFolder)
-                }
-            }
-            do {
-                let url = try result.get()
-                switch picker {
-                case .save(_, let date):
-                    try await Task.detached(priority: .userInitiated) {
-                        try target.selectSavedFile(url)
-                    }.value
-                    recordSuccess(at: date)
-                case .folder:
-                    let archive = try LibraryBackupArchive.export(from: modelContext)
-                    try await Task.detached(priority: .userInitiated) {
-                        try target.selectFolder(url, firstBackup: archive)
-                    }.value
-                    recordSuccess(at: archive.exportedAt)
-                }
-            } catch {
-                guard (error as? CocoaError)?.code != .userCancelled else { return }
-                errorMessage = "保存位置未更新。\(error.localizedDescription)"
-            }
-        }
-    }
-
-    private func clearFeedback() {
-        message = nil
-        errorMessage = nil
-    }
-
-    @MainActor
-    private func recordSuccess(at date: Date) {
-        locationName = destination.locationName
-        if destination == .automatic {
-            AutomaticFileBackupService.recordSuccess(at: date)
-        } else {
-            lastFileBackupTimestamp = date.timeIntervalSince1970
-        }
-        message = "保存位置已更新，首份备份已保存"
     }
 }
 
@@ -1483,24 +1415,6 @@ struct TagFlowLayout: Layout {
 
 private final class CoverImageLoader: ObservableObject {
     private static let cache = NSCache<NSString, UIImage>()
-    private static let diskCacheDirectory: URL? = {
-        guard let supportDirectory = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first else { return nil }
-
-        let directory = supportDirectory.appendingPathComponent("CoverImageCache", isDirectory: true)
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            var excludedDirectory = directory
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            try? excludedDirectory.setResourceValues(values)
-            return directory
-        } catch {
-            return nil
-        }
-    }()
 
     @Published private(set) var image: UIImage?
     @Published private(set) var isLoading = false
@@ -1510,7 +1424,7 @@ private final class CoverImageLoader: ObservableObject {
     private var loadedURL: String?
 
     func load(urlString: String?, force: Bool = false) {
-        guard let normalizedURLString = urlString?.nilIfBlank,
+        guard let normalizedURLString = CoverDiskCache.key(for: urlString),
               let url = URL(string: normalizedURLString),
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else {
@@ -1546,7 +1460,7 @@ private final class CoverImageLoader: ObservableObject {
         }
 
         diskReadTask = Task.detached(priority: .utility) { [weak self] in
-            let cachedImage = Self.readDiskCache(for: normalizedURLString)
+            let cachedImage = CoverDiskCache.data(for: normalizedURLString).flatMap(Self.decodeImage)
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self, self.loadedURL == normalizedURLString else { return }
@@ -1588,7 +1502,7 @@ private final class CoverImageLoader: ObservableObject {
             }
 
             Self.cache.setObject(image, forKey: cacheKey as NSString)
-            Self.writeDiskCache(data, for: cacheKey)
+            CoverDiskCache.save(data, for: cacheKey)
             DispatchQueue.main.async {
                 guard let self, self.loadedURL == cacheKey else { return }
                 self.image = image
@@ -1611,25 +1525,6 @@ private final class CoverImageLoader: ObservableObject {
             return nil
         }
         return UIImage(cgImage: image)
-    }
-
-    private static func readDiskCache(for urlString: String) -> UIImage? {
-        guard let cacheURL = diskCacheURL(for: urlString),
-              let data = try? Data(contentsOf: cacheURL, options: .mappedIfSafe) else { return nil }
-        return decodeImage(data)
-    }
-
-    private static func writeDiskCache(_ data: Data, for urlString: String) {
-        guard let cacheURL = diskCacheURL(for: urlString) else { return }
-        try? data.write(to: cacheURL, options: .atomic)
-    }
-
-    private static func diskCacheURL(for urlString: String) -> URL? {
-        guard let diskCacheDirectory else { return nil }
-        let digest = SHA256.hash(data: Data(urlString.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
-        return diskCacheDirectory.appendingPathComponent(digest).appendingPathExtension("image")
     }
 
     deinit {
