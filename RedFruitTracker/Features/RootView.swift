@@ -21,6 +21,8 @@ struct RootView: View {
     @State private var isShowingAdd = false
     @State private var fileBackupFeedback: String?
     @State private var isCreatingBackup = false
+    @State private var manualExport: BackupDestination.ExportFile?
+    @State private var needsManualExportLocation = false
     @State private var isImportingBackup = false
     @State private var backupSettings: BackupDestination?
     @State private var backupSuccessMessage: String?
@@ -139,7 +141,22 @@ struct RootView: View {
                 }
             }
         }
-        .sheet(item: $backupSettings) { destination in
+        .sheet(item: $manualExport) { export in
+            BackupDocumentPicker(mode: .export(export.url)) { result in
+                manualExport = nil
+                export.discard()
+                switch result {
+                case .success:
+                    completeManualBackup(at: export.date)
+                case .failure(let error):
+                    if (error as? CocoaError)?.code != .userCancelled {
+                        fileBackupFeedback = "导出失败。\(error.localizedDescription)"
+                    }
+                }
+            }
+            .interactiveDismissDisabled()
+        }
+        .sheet(item: $backupSettings, onDismiss: { needsManualExportLocation = false }) { destination in
             BackupSettingsView(destination: destination)
         }
         .alert("文件备份与恢复", isPresented: Binding(
@@ -168,25 +185,36 @@ struct RootView: View {
 
     @MainActor
     private func exportBackup() {
-        guard !isCreatingBackup else { return }
-        guard BackupDestination.manual.isConfigured else {
-            backupSettings = .manual
-            return
-        }
+        guard !isCreatingBackup, manualExport == nil else { return }
         isCreatingBackup = true
         Task { @MainActor in
             defer { isCreatingBackup = false }
             do {
                 let archive = try LibraryBackupArchive.export(from: modelContext)
-                try await Task.detached(priority: .userInitiated) {
-                    try BackupDestination.manual.write(archive)
+                if BackupDestination.manual.isConfigured, !needsManualExportLocation {
+                    do {
+                        try await Task.detached(priority: .userInitiated) {
+                            try BackupDestination.manual.write(archive)
+                        }.value
+                        completeManualBackup(at: archive.exportedAt)
+                        return
+                    } catch {
+                        needsManualExportLocation = true
+                    }
+                }
+                manualExport = try await Task.detached(priority: .userInitiated) {
+                    try BackupDestination.manual.prepareBackupForSaving(archive)
                 }.value
-                lastFileBackupTimestamp = archive.exportedAt.timeIntervalSince1970
-                showBackupSuccessToast("备份成功")
             } catch {
-                fileBackupFeedback = "导出失败：\(error.localizedDescription)\n请检查「手动备份设置」中的保存位置。"
+                fileBackupFeedback = "导出失败。\(error.localizedDescription)"
             }
         }
+    }
+
+    @MainActor
+    private func completeManualBackup(at date: Date) {
+        lastFileBackupTimestamp = date.timeIntervalSince1970
+        showBackupSuccessToast("备份成功")
     }
 
     @MainActor
@@ -392,16 +420,12 @@ private struct BackupSettingsView: View {
     @AppStorage("redFruitTracker.lastFileBackupTimestamp") private var lastFileBackupTimestamp = 0.0
 
     let destination: BackupDestination
-    @State private var preparedBackup: PreparedBackup?
-    @State private var pendingSelection: (location: BackupDestination.SavedFile, date: Date)?
-    @State private var isPreparingBackup = false
+    @State private var preparedBackup: BackupDestination.ExportFile?
+    @State private var isSelectingBackup = false
+    @State private var pendingSelection: BackupDestination.SavedFile?
+    @State private var statusMessage: String?
+    @State private var isWorking = false
     @State private var errorMessage: String?
-
-    private struct PreparedBackup: Identifiable {
-        let file: URL
-        let date: Date
-        var id: URL { file }
-    }
 
     var body: some View {
         NavigationStack {
@@ -416,20 +440,19 @@ private struct BackupSettingsView: View {
                 }
 
                 Section {
-                    Button(destination.isConfigured || pendingSelection != nil ? "更改备份位置" : "选择备份位置") {
-                        prepareBackup()
+                    Button("选择已有备份文件") {
+                        errorMessage = nil
+                        isSelectingBackup = true
                     }
                     .accessibilityIdentifier("backup-choose-location")
+                    Button("存放一份新备份", action: prepareBackup)
                 } footer: {
-                    Text("在 iCloud 云盘中进入 \(destination.suggestedFolderName)，存放一份备份。以后会更新同一份文件。")
+                    Text("在 iCloud 云盘的 \(destination.suggestedFolderName) 中点选实际的 JSON 文件。之后会持续更新选中的文件。")
                 }
 
                 if let pendingSelection {
                     Section("本次选定") {
-                        Text(pendingSelection.location.name)
-                        Text("点右上角「完成」设为保存位置。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                        Text(pendingSelection.name)
                     }
                 }
 
@@ -441,36 +464,61 @@ private struct BackupSettingsView: View {
                     }
                 }
 
-                if isPreparingBackup {
-                    ProgressView("正在准备备份")
+                if isWorking {
+                    ProgressView()
                 }
 
+                if let statusMessage {
+                    Label(statusMessage, systemImage: "checkmark.circle")
+                }
                 if let errorMessage {
-                    Section {
-                        Label(errorMessage, systemImage: "exclamationmark.circle")
-                            .foregroundStyle(.red)
-                            .accessibilityIdentifier("backup-location-error")
-                    }
+                    Label(errorMessage, systemImage: "exclamationmark.circle")
+                        .foregroundStyle(.red)
+                        .accessibilityIdentifier("backup-location-error")
                 }
             }
-            .disabled(isPreparingBackup)
+            .disabled(isWorking)
             .navigationTitle(destination.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
-                        .disabled(isPreparingBackup)
+                        .disabled(isWorking)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成", action: confirmSelection)
-                        .disabled(isPreparingBackup || pendingSelection == nil)
+                        .disabled(isWorking || pendingSelection == nil)
                 }
             }
         }
-        .interactiveDismissDisabled(isPreparingBackup || pendingSelection != nil)
+        .interactiveDismissDisabled(isWorking || pendingSelection != nil)
         .sheet(item: $preparedBackup) { backup in
-            BackupDocumentPicker(mode: .save(backup.file)) { result in
-                finishSaving(result, backup: backup)
+            BackupDocumentPicker(mode: .export(backup.url)) { result in
+                preparedBackup = nil
+                backup.discard()
+                switch result {
+                case .success:
+                    if destination == .manual {
+                        lastFileBackupTimestamp = backup.date.timeIntervalSince1970
+                    }
+                    statusMessage = "备份已存放。点「选择已有备份文件」可关联这份备份。"
+                case .failure(let error):
+                    showError(error)
+                }
+            }
+            .interactiveDismissDisabled()
+        }
+        .sheet(isPresented: $isSelectingBackup) {
+            BackupDocumentPicker(mode: .selectBackup) { result in
+                defer { isSelectingBackup = false }
+                do {
+                    let selected = try result.get()
+                    pendingSelection = nil
+                    pendingSelection = try destination.captureSavedFile(selected)
+                    statusMessage = nil
+                } catch {
+                    showError(error)
+                }
             }
             .interactiveDismissDisabled()
         }
@@ -478,55 +526,46 @@ private struct BackupSettingsView: View {
 
     private func prepareBackup() {
         errorMessage = nil
-        isPreparingBackup = true
+        statusMessage = nil
+        isWorking = true
         let target = destination
         Task { @MainActor in
-            defer { isPreparingBackup = false }
+            defer { isWorking = false }
             do {
                 let archive = try LibraryBackupArchive.export(from: modelContext)
-                let file = try await Task.detached(priority: .userInitiated) {
+                preparedBackup = try await Task.detached(priority: .userInitiated) {
                     try target.prepareBackupForSaving(archive)
                 }.value
-                preparedBackup = PreparedBackup(file: file, date: archive.exportedAt)
             } catch {
-                errorMessage = "生成备份失败。\(error.localizedDescription)"
+                showError(error)
             }
-        }
-    }
-
-    private func finishSaving(_ result: Result<URL, Error>, backup: PreparedBackup) {
-        defer {
-            preparedBackup = nil
-            try? FileManager.default.removeItem(at: backup.file.deletingLastPathComponent())
-        }
-
-        switch result {
-        case .success(let file):
-            pendingSelection = nil
-            do {
-                let location = try destination.captureSavedFile(file)
-                pendingSelection = (location, backup.date)
-            } catch {
-                errorMessage = "备份已通过「文件」保存，但未取得持续写入权限。\(error.localizedDescription)"
-            }
-        case .failure(let error):
-            guard (error as? CocoaError)?.code != .userCancelled else { return }
-            errorMessage = "保存失败。\(error.localizedDescription)"
         }
     }
 
     private func confirmSelection() {
         guard let pendingSelection else { return }
-        do {
-            try destination.confirmSavedFile(pendingSelection.location)
-            if destination == .automatic {
-                AutomaticFileBackupService.recordSuccess(at: pendingSelection.date)
-            } else {
-                lastFileBackupTimestamp = pendingSelection.date.timeIntervalSince1970
+        errorMessage = nil
+        isWorking = true
+        let target = destination
+        Task { @MainActor in
+            defer { isWorking = false }
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try target.confirmSavedFile(pendingSelection)
+                }.value
+                if target == .automatic {
+                    AutomaticFileBackupService.scheduleNextRun()
+                }
+                dismiss()
+            } catch {
+                errorMessage = "持续更新位置设置失败。\(error.localizedDescription)"
             }
-            dismiss()
-        } catch {
-            errorMessage = "设置失败。\(error.localizedDescription)"
+        }
+    }
+
+    private func showError(_ error: Error) {
+        if (error as? CocoaError)?.code != .userCancelled {
+            errorMessage = error.localizedDescription
         }
     }
 }
@@ -1675,9 +1714,21 @@ private struct StatsView: View {
     @State private var tagStatisticsYearOptions = [Calendar.current.component(.year, from: .now)]
     @State private var tagStatisticsSummary = TagStatisticsSummary(workCount: 0, slices: [])
     @State private var isLoadingTagStatistics = true
-    @State private var isShowingTagRanking = false
-    @State private var selectedFilter: LibraryFilter?
-    @State private var isShowingAppointments = false
+    @State private var openPage: StatisticsPage?
+
+    private enum StatisticsPage: Identifiable {
+        case ranking
+        case appointments
+        case filter(LibraryFilter)
+
+        var id: String {
+            switch self {
+            case .ranking: return "ranking"
+            case .appointments: return "appointments"
+            case .filter(let filter): return "filter-\(filter.rawValue)"
+            }
+        }
+    }
 
     private var completedCount: Int {
         series.filter { $0.completionStatus == SeriesCompletionStatus.completed.rawValue }.count
@@ -1721,7 +1772,7 @@ private struct StatsView: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Button {
-                isShowingTagRanking = true
+                openPage = .ranking
             } label: {
                 HStack {
                     Text("观看类型")
@@ -1742,7 +1793,7 @@ private struct StatsView: View {
             tagStatisticsControls(yearOptions: yearOptions)
 
             Button {
-                isShowingTagRanking = true
+                openPage = .ranking
             } label: {
                 ZStack {
                     Color.clear
@@ -1873,11 +1924,7 @@ private struct StatsView: View {
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
                         ForEach(LibraryFilter.allCases.filter { $0 != .all }) { filter in
                             Button {
-                                if filter == .appointments {
-                                    isShowingAppointments = true
-                                } else {
-                                    selectedFilter = filter
-                                }
+                                openPage = filter == .appointments ? .appointments : .filter(filter)
                             } label: {
                                 StatTile(
                                     title: filter.title,
@@ -1944,21 +1991,24 @@ private struct StatsView: View {
             }
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(isPresented: $isShowingTagRanking) {
-                TagStatisticsRankingView(
-                    summary: tagStatisticsSummary,
-                    periodTitle: tagStatisticsPeriod == .year(selectedStatisticsYear)
-                        ? "\(selectedStatisticsYear)年"
-                        : tagStatisticsPeriod.title,
-                    isLoading: isLoadingTagStatistics
-                )
-            }
-            .fullScreenCover(item: $selectedFilter) { filter in
+        }
+        .fullScreenCover(item: $openPage) { page in
+            switch page {
+            case .ranking:
+                NavigationStack {
+                    TagStatisticsRankingView(
+                        summary: tagStatisticsSummary,
+                        periodTitle: tagStatisticsPeriod == .year(selectedStatisticsYear)
+                            ? "\(selectedStatisticsYear)年"
+                            : tagStatisticsPeriod.title,
+                        isLoading: isLoadingTagStatistics
+                    )
+                }
+            case .filter(let filter):
                 NavigationStack {
                     FilteredSeriesView(filter: filter)
                 }
-            }
-            .fullScreenCover(isPresented: $isShowingAppointments) {
+            case .appointments:
                 UpdateNotificationListView(initialSegment: 1, onOpenSeries: onOpenSeries)
             }
         }
@@ -2036,6 +2086,8 @@ private struct TagDistributionDonut: View {
 }
 
 private struct TagStatisticsRankingView: View {
+    @Environment(\.dismiss) private var dismiss
+
     let summary: TagStatisticsSummary
     let periodTitle: String
     let isLoading: Bool
@@ -2061,6 +2113,7 @@ private struct TagStatisticsRankingView: View {
                         LazyVStack(spacing: 8) {
                             ForEach(Array(summary.slices.enumerated()), id: \.element.id) { index, slice in
                                 Button {
+                                    dismiss()
                                     NotificationCenter.default.post(name: .searchLibraryTag, object: slice.tag)
                                 } label: {
                                     TagStatisticsBarRow(
@@ -2087,7 +2140,11 @@ private struct TagStatisticsRankingView: View {
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .navigationTitle("观看类型排行")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("返回") { dismiss() }
+            }
+        }
     }
 }
 
@@ -2113,7 +2170,7 @@ private struct TagStatisticsBarRow: View {
                     .font(compact ? .caption : .subheadline.weight(.medium))
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                Text(slice.proportion, format: .percent.precision(.fractionLength(1)))
+                Text(slice.proportion, format: .percent.precision(.fractionLength(1...(compact ? 1 : 2))))
                     .font(compact ? .caption.monospacedDigit() : .subheadline.monospacedDigit().weight(.semibold))
                     .foregroundStyle(.secondary)
                     .fixedSize()

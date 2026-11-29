@@ -333,6 +333,28 @@ final class RedFruitTrackerUITests: XCTestCase {
         XCTAssertEqual((yearMenu.value as? String)?.replacingOccurrences(of: ",", with: ""), "\(currentYear)年")
     }
 
+    func testTagRankingOpensFromTitleAndChart() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--ui-testing-fixture"]
+        app.launch()
+
+        app.tabBars.buttons["统计"].tap()
+        let title = app.buttons["tag-statistics-ranking-link"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        title.tap()
+
+        let ranking = app.navigationBars["观看类型排行"]
+        XCTAssertTrue(ranking.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["tag-ranking-测试"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["tag-ranking-测试"].label.contains("%"))
+        ranking.buttons["返回"].tap()
+
+        let chart = app.buttons["tag-statistics-overview-link"]
+        XCTAssertTrue(chart.waitForExistence(timeout: 5))
+        chart.tap()
+        XCTAssertTrue(ranking.waitForExistence(timeout: 5))
+    }
+
     func testAppointmentDateSelectionCanBeConfirmedWithoutFollowToggle() {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing", "--ui-testing-fixture"]

@@ -13,6 +13,11 @@ on:
         required: false
         default: false
         type: boolean
+      tag_ranking_only:
+        description: Run only the viewing type ranking UI regression
+        required: false
+        default: false
+        type: boolean
       startup_compat_only:
         description: Run all unit tests plus the unsigned-startup UI regression
         required: false
@@ -69,7 +74,18 @@ jobs:
           echo "Using simulator: $device_id"
           set -o pipefail
           test_status=0
-          if [ "${{ inputs.startup_compat_only }}" = "true" ]; then
+          if [ "${{ inputs.tag_ranking_only }}" = "true" ]; then
+            xcodebuild test \
+              -project RedFruitTracker.xcodeproj \
+              -scheme RedFruitTracker \
+              -destination "platform=iOS Simulator,id=$device_id" \
+              -derivedDataPath build/DerivedData \
+              -resultBundlePath TestResults.xcresult \
+              CODE_SIGNING_ALLOWED=NO \
+              -parallel-testing-enabled NO \
+              "-only-testing:RedFruitTrackerUITests/RedFruitTrackerUITests/testTagRankingOpensFromTitleAndChart" \
+              | tee xcodebuild-test.log || test_status=$?
+          elif [ "${{ inputs.startup_compat_only }}" = "true" ]; then
             xcodebuild test \
               -project RedFruitTracker.xcodeproj \
               -scheme RedFruitTracker \
@@ -145,7 +161,7 @@ jobs:
             echo "File-based backup must not request an iCloud container entitlement."
             exit 1
           fi
-          if ! grep -Fq 'forExporting: [file], asCopy: false' RedFruitTracker/Services/BackupDocumentPicker.swift || ! grep -q 'BackupDocumentPicker' RedFruitTracker/Features/RootView.swift; then
+          if ! grep -Fq 'forExporting: [file], asCopy: true' RedFruitTracker/Services/BackupDocumentPicker.swift || ! grep -q 'BackupDocumentPicker' RedFruitTracker/Features/RootView.swift; then
             echo "File-based backup requires a document save and restore entry point."
             exit 1
           fi

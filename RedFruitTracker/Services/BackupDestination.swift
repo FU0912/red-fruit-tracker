@@ -31,19 +31,29 @@ enum BackupDestination: String, Identifiable, Sendable {
             ?? "原自动备份文件夹"
     }
 
-    struct SavedFile {
+    struct SavedFile: Sendable {
         let name: String
         fileprivate let bookmark: Data
     }
 
-    func prepareBackupForSaving(_ archive: LibraryBackupArchive) throws -> URL {
+    struct ExportFile: Identifiable, Sendable {
+        let url: URL
+        let date: Date
+        var id: URL { url }
+
+        func discard() {
+            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+        }
+    }
+
+    func prepareBackupForSaving(_ archive: LibraryBackupArchive) throws -> ExportFile {
         let staging = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let data = try archive.encodedData()
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
         do {
             let file = snapshotURL(in: staging, date: archive.exportedAt, calendar: .autoupdatingCurrent)
             try data.write(to: file, options: .atomic)
-            return file
+            return ExportFile(url: file, date: archive.exportedAt)
         } catch {
             try? FileManager.default.removeItem(at: staging)
             throw error
@@ -71,6 +81,12 @@ enum BackupDestination: String, Identifiable, Sendable {
            let otherFile = try? Self.resolve(bookmark),
            otherFile.standardizedFileURL == file.standardizedFileURL {
             throw DestinationError.sharedFile
+        }
+        try Self.withWritableFile(file) { handle in
+            let data = try handle.readToEnd() ?? Data()
+            guard (try? LibraryBackupArchive.decode(data)) != nil else {
+                throw DestinationError.invalidBackup
+            }
         }
         UserDefaults.standard.set(["name": selection.name, "fileBookmark": selection.bookmark], forKey: settingsKey)
     }
@@ -161,6 +177,7 @@ enum BackupDestination: String, Identifiable, Sendable {
         case permissionExpired
         case accessDenied
         case sharedFile
+        case invalidBackup
 
         var errorDescription: String? {
             switch self {
@@ -169,6 +186,7 @@ enum BackupDestination: String, Identifiable, Sendable {
             case .permissionExpired: return "备份位置的授权已失效，请重新设置。"
             case .accessDenied: return "iOS 未授予这份备份文件的访问权限。"
             case .sharedFile: return "这份文件已用于另一种备份，请另存一份。"
+            case .invalidBackup: return "请选择漫剧记录导出的有效备份 JSON 文件。"
             }
         }
     }

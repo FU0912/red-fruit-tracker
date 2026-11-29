@@ -5,7 +5,8 @@ import UniformTypeIdentifiers
 struct BackupDocumentPicker: UIViewControllerRepresentable {
     enum Mode {
         case restore
-        case save(URL)
+        case selectBackup
+        case export(URL)
     }
 
     var mode: Mode = .restore
@@ -20,8 +21,10 @@ struct BackupDocumentPicker: UIViewControllerRepresentable {
         switch mode {
         case .restore:
             picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
-        case .save(let file):
-            picker = UIDocumentPickerViewController(forExporting: [file], asCopy: false)
+        case .selectBackup:
+            picker = UIDocumentPickerViewController(forOpeningContentTypes: [.json], asCopy: false)
+        case .export(let file):
+            picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
         }
         picker.delegate = context.coordinator
         picker.allowsMultipleSelection = false
