@@ -1723,58 +1723,34 @@ private struct StatsView: View {
         )
     }
 
-    private static func displayedTagSlices(from slices: [TagStatisticsSlice]) -> [TagStatisticsSlice] {
-        let ordered = slices.sorted {
-            if $0.proportion == $1.proportion {
-                return $0.tag.localizedStandardCompare($1.tag) == .orderedAscending
-            }
-            return $0.proportion > $1.proportion
-        }
-        guard ordered.count > 6 else { return ordered }
-
-        let leading = Array(ordered.prefix(5))
-        let otherProportion = ordered.dropFirst(5).reduce(0) { $0 + $1.proportion }
-        return leading + [TagStatisticsSlice(tag: "其他", proportion: otherProportion)]
-    }
-
-    private static let tagPalette: [Color] = [
-        .blue, .orange, .green, .pink, .purple, .teal, .cyan, .yellow
-    ]
-
     private func tagStatisticsSection(
         summary: TagStatisticsSummary,
-        displayedSlices: [TagStatisticsSlice],
         yearOptions: [Int],
         isLoading: Bool
     ) -> some View {
-        let chartColors = displayedSlices.map { slice in
-            guard slice.tag != "其他",
-                  let index = summary.slices.firstIndex(where: { $0.tag == slice.tag }) else {
-                return Self.tagPalette[5]
-            }
-            return Self.tagPalette[index % Self.tagPalette.count]
-        }
-
-        return VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("观看类型")
                 .font(.headline)
 
             tagStatisticsControls(yearOptions: yearOptions)
-            NavigationLink {
-                TagStatisticsRankingView(
-                    summary: summary,
-                    periodTitle: tagStatisticsPeriod.title
-                )
-            } label: {
-                tagDistributionBody(
-                    summary: summary,
-                    displayedSlices: displayedSlices,
-                    chartColors: chartColors,
-                    isLoading: isLoading
-                )
+            if isLoading || summary.slices.isEmpty {
+                tagDistributionStatus(isLoading: isLoading)
+            } else {
+                NavigationLink {
+                    TagStatisticsRankingView(
+                        summary: summary,
+                        periodTitle: tagStatisticsPeriod == .year(selectedStatisticsYear)
+                            ? "\(selectedStatisticsYear)年"
+                            : tagStatisticsPeriod.title
+                    )
+                } label: {
+                    tagDistributionOverview(summary: summary)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("tag-statistics-ranking-link")
+                .accessibilityHint("打开所有观看类型的排行")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("tag-statistics-ranking-link")
         }
         .padding(14)
         .background(Color(uiColor: .secondarySystemGroupedBackground))
@@ -1816,45 +1792,54 @@ private struct StatsView: View {
         }
     }
 
-    @ViewBuilder
-    private func tagDistributionBody(
-        summary: TagStatisticsSummary,
-        displayedSlices: [TagStatisticsSlice],
-        chartColors: [Color],
-        isLoading: Bool
-    ) -> some View {
-        if isLoading {
-            HStack(spacing: 16) {
-                distributionPlaceholder
+    private func tagDistributionStatus(isLoading: Bool) -> some View {
+        HStack(spacing: 16) {
+            distributionPlaceholder
+            if isLoading {
                 ProgressView()
-                Text("正在整理观看类型")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 0)
             }
-            .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
-            .accessibilityIdentifier("tag-distribution-loading")
-        } else if summary.workCount == 0 {
-            HStack(spacing: 16) {
-                distributionPlaceholder
-                Text("当前周期暂无作品")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 0)
-            }
-            .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
-        } else {
-            HStack(alignment: .center, spacing: 12) {
-                TagDistributionDonut(
-                    summary: summary,
-                    slices: displayedSlices,
-                    colors: chartColors
-                )
-                TagDistributionLegend(slices: displayedSlices) { slice in
-                    color(for: slice, summary: summary)
+            Text(isLoading ? "正在整理观看类型" : "当前周期暂无作品")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
+    }
+
+    private func tagDistributionOverview(summary: TagStatisticsSummary) -> some View {
+        let leading = Array(summary.slices.prefix(5))
+        let proportions = leading.map(\.proportion)
+        let remaining = summary.slices.dropFirst(leading.count).reduce(0) { $0 + $1.proportion }
+        let peak = proportions.first ?? 1
+
+        return VStack(alignment: .trailing, spacing: 10) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 14) {
+                    TagDistributionDonut(workCount: summary.workCount, proportions: proportions, remaining: remaining)
+                    tagDistributionBars(leading, peak: peak)
+                        .frame(minWidth: 116)
+                }
+                VStack(spacing: 12) {
+                    TagDistributionDonut(workCount: summary.workCount, proportions: proportions, remaining: remaining)
+                    tagDistributionBars(leading, peak: peak)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
+            HStack(spacing: 5) {
+                Text("全部 \(summary.slices.count) 个标签")
+                Image(systemName: "chevron.right")
+                    .accessibilityHidden(true)
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.tint)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func tagDistributionBars(_ slices: [TagStatisticsSlice], peak: Double) -> some View {
+        VStack(spacing: 8) {
+            ForEach(Array(slices.enumerated()), id: \.element.id) { index, slice in
+                TagStatisticsBarRow(slice: slice, peak: peak, index: index, compact: true)
+                    .accessibilityIdentifier("tag-distribution-row-\(slice.tag)")
+            }
         }
     }
 
@@ -1862,14 +1847,6 @@ private struct StatsView: View {
         Circle()
             .stroke(Color.secondary.opacity(0.18), lineWidth: 12)
             .frame(width: 96, height: 96)
-    }
-
-    private func color(for slice: TagStatisticsSlice, summary: TagStatisticsSummary) -> Color {
-        guard slice.tag != "其他",
-              let index = summary.slices.firstIndex(where: { $0.tag == slice.tag }) else {
-            return Self.tagPalette[5]
-        }
-        return Self.tagPalette[index % Self.tagPalette.count]
     }
 
     var body: some View {
@@ -1881,7 +1858,6 @@ private struct StatsView: View {
             ),
             period: tagStatisticsPeriod
         )
-        let displayedSlices = Self.displayedTagSlices(from: tagStatisticsSummary.slices)
         let yearOptions = tagStatisticsYearOptions
 
         NavigationStack {
@@ -1889,7 +1865,6 @@ private struct StatsView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     tagStatisticsSection(
                         summary: tagStatisticsSummary,
-                        displayedSlices: displayedSlices,
                         yearOptions: yearOptions,
                         isLoading: isLoadingTagStatistics
                     )
@@ -2005,29 +1980,30 @@ private struct StatsView: View {
 }
 
 private struct TagDistributionDonut: View {
-    let summary: TagStatisticsSummary
-    let slices: [TagStatisticsSlice]
-    let colors: [Color]
+    let workCount: Int
+    let proportions: [Double]
+    let remaining: Double
 
     var body: some View {
         ZStack {
-            Chart(slices) { slice in
-                SectorMark(
-                    angle: .value("占比", slice.proportion),
-                    innerRadius: .ratio(0.62),
-                    outerRadius: .ratio(0.96),
-                    angularInset: 1.5
-                )
-                .foregroundStyle(by: .value("标签", slice.tag))
+            Chart {
+                ForEach(proportions.indices, id: \.self) { index in
+                    sector(for: proportions[index])
+                        .foregroundStyle(TagStatisticsBarRow.color(at: index))
+                }
+                if remaining > 0 {
+                    sector(for: remaining)
+                        .foregroundStyle(Color.secondary.opacity(0.18))
+                }
             }
             .chartLegend(.hidden)
-            .chartForegroundStyleScale(domain: slices.map(\.tag), range: colors)
+            .allowsHitTesting(false)
             .accessibilityIdentifier("tag-distribution-chart")
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("观看类型标签分布")
 
             VStack(spacing: 1) {
-                Text("\(summary.workCount)")
+                Text("\(workCount)")
                     .font(.headline.monospacedDigit())
                     .accessibilityIdentifier("tag-distribution-work-count")
                 Text("部")
@@ -2038,41 +2014,20 @@ private struct TagDistributionDonut: View {
         }
         .frame(width: 112, height: 112)
     }
-}
 
-private struct TagDistributionLegend: View {
-    let slices: [TagStatisticsSlice]
-    let color: (TagStatisticsSlice) -> Color
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(slices) { slice in
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(color(slice))
-                        .frame(width: 8, height: 8)
-                    Text(slice.tag)
-                        .font(.caption)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(String(format: "%.1f%%", slice.proportion * 100))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("tag-distribution-row-\(slice.tag)")
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .contain)
+    private func sector(for proportion: Double) -> SectorMark {
+        SectorMark(
+            angle: .value("占比", proportion),
+            innerRadius: .ratio(0.62),
+            outerRadius: .ratio(0.96),
+            angularInset: 1.5
+        )
     }
 }
 
 private struct TagStatisticsRankingView: View {
     let summary: TagStatisticsSummary
     let periodTitle: String
-
-    private let colors: [Color] = [.blue, .orange, .green, .pink, .purple, .teal, .indigo]
 
     var body: some View {
         Group {
@@ -2089,16 +2044,27 @@ private struct TagStatisticsRankingView: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
 
-                        VStack(spacing: 0) {
+                        LazyVStack(spacing: 8) {
                             ForEach(Array(summary.slices.enumerated()), id: \.element.id) { index, slice in
-                                rankingRow(slice, index: index)
-                                if index < summary.slices.count - 1 {
-                                    Divider()
-                                        .padding(.leading, 42)
+                                Button {
+                                    NotificationCenter.default.post(name: .searchLibraryTag, object: slice.tag)
+                                } label: {
+                                    TagStatisticsBarRow(
+                                        slice: slice,
+                                        peak: summary.slices.first?.proportion ?? 1,
+                                        index: index,
+                                        compact: false
+                                    )
+                                    .frame(minHeight: AppLayout.minimumControlHeight)
+                                    .contentShape(Rectangle())
                                 }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("tag-ranking-\(slice.tag)")
+                                .accessibilityHint("在书架搜索此标签")
                             }
                         }
-                        .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .padding(16)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
                 }
                 .padding(AppLayout.pageInset)
             }
@@ -2107,59 +2073,51 @@ private struct TagStatisticsRankingView: View {
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .navigationTitle("观看类型排行")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+    }
+}
+
+private struct TagStatisticsBarRow: View {
+    let slice: TagStatisticsSlice
+    let peak: Double
+    let index: Int
+    let compact: Bool
+
+    private static let palette: [Color] = [.blue, .orange, .green, .pink, .purple, .teal, .indigo, .cyan]
+
+    static func color(at index: Int) -> Color {
+        palette[index % palette.count]
     }
 
-    @ViewBuilder
-    private func rankingRow(_ slice: TagStatisticsSlice, index: Int) -> some View {
-        if slice.tag == "其他" {
-            rankingContent(slice, index: index)
-        } else {
-            Button {
-                NotificationCenter.default.post(name: .searchLibraryTag, object: slice.tag)
-            } label: {
-                rankingContent(slice, index: index)
+    var body: some View {
+        let color = Self.color(at: index)
+        let barFraction = peak > 0 ? min(slice.proportion / peak, 1) : 0
+
+        VStack(alignment: .leading, spacing: compact ? 4 : 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(slice.tag)
+                    .font(compact ? .caption : .subheadline.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Text(slice.proportion, format: .percent.precision(.fractionLength(1)))
+                    .font(compact ? .caption.monospacedDigit() : .subheadline.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("tag-ranking-\(slice.tag)")
-            .accessibilityLabel("搜索标签：\(slice.tag)")
-        }
-    }
-
-    private func rankingContent(_ slice: TagStatisticsSlice, index: Int) -> some View {
-        let color = colors[index % colors.count]
-        let count = Int((slice.proportion * Double(summary.workCount)).rounded())
-
-        return HStack(spacing: 8) {
-            Text("\(index + 1)")
-                .font(.subheadline.monospacedDigit().weight(.semibold))
-                .foregroundStyle(color)
-                .frame(width: 24, alignment: .leading)
-            Text(slice.tag)
-                .font(.subheadline.weight(.medium))
-                .lineLimit(1)
-                .frame(width: 64, alignment: .leading)
             GeometryReader { proxy in
                 ZStack(alignment: .leading) {
                     Capsule()
-                        .fill(color.opacity(0.14))
+                        .fill(color.opacity(0.1))
                     Capsule()
                         .fill(color)
-                        .frame(width: proxy.size.width * min(max(slice.proportion, 0), 1))
+                        .frame(width: proxy.size.width * barFraction)
                 }
             }
-            .frame(height: 8)
-            Text("\(count)部")
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .frame(width: 34, alignment: .trailing)
-            Text(String(format: "%.1f%%", slice.proportion * 100))
-                .font(.caption.monospacedDigit().weight(.semibold))
-                .foregroundStyle(color)
-                .frame(width: 48, alignment: .trailing)
+            .frame(height: compact ? 5 : 9)
+            .accessibilityHidden(true)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }
 
