@@ -422,7 +422,7 @@ private struct BackupSettingsView: View {
                     }
                     .accessibilityIdentifier("backup-choose-location")
                 } footer: {
-                    Text("在 iCloud 云盘中选用 \(destination.suggestedFolderName)。选定后，设置页会立即显示文件夹名称。")
+                    Text("进入 iCloud 云盘中的 \(destination.suggestedFolderName) 文件夹，再点右上角「打开」确认。")
                 }
                 if destination == .automatic {
                     Section {
@@ -1534,6 +1534,8 @@ private final class CoverImageLoader: ObservableObject {
 }
 
 struct CoverView: View {
+    @Environment(\.scenePhase) private var scenePhase
+
     let urlString: String?
     let title: String?
 
@@ -1551,7 +1553,7 @@ struct CoverView: View {
 
     var body: some View {
         ZStack {
-            fallback
+            Color(uiColor: .secondarySystemGroupedBackground)
 
             if let image = loader.image {
                 Image(uiImage: image)
@@ -1564,14 +1566,18 @@ struct CoverView: View {
                     .tint(.secondary)
             } else if loader.hasFailed {
                 Button(action: loader.retry) {
-                    Label("重试封面", systemImage: "arrow.clockwise")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
+                    VStack(spacing: 6) {
+                        Image(systemName: "arrow.clockwise")
+                        Text("重试封面")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(8)
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("cover-load-retry")
+            } else {
+                fallback
             }
         }
         .frame(width: width, height: height)
@@ -1584,31 +1590,30 @@ struct CoverView: View {
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .onAppear { loader.load(urlString: urlString) }
         .onChange(of: urlString) { _, newValue in loader.load(urlString: newValue) }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, loader.hasFailed {
+                loader.load(urlString: urlString)
+            }
+        }
     }
 
     private var fallback: some View {
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .fill(Color(uiColor: .secondarySystemGroupedBackground))
-            .overlay {
-                VStack(spacing: 8) {
-                    Image(systemName: loader.hasFailed ? "photo.badge.exclamationmark" : "book.closed")
-                        .font(.system(size: 24, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    if let title = title?.nilIfBlank {
-                        Text(title)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .lineLimit(4)
-                            .padding(.horizontal, 8)
-                    }
-                    if urlString?.nilIfBlank == nil {
-                        Text("暂无官方海报")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
+        VStack(spacing: 8) {
+            Image(systemName: "book.closed")
+                .font(.system(size: 24, weight: .medium))
+            if let title = title?.nilIfBlank {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(4)
+                    .padding(.horizontal, 8)
             }
+            if urlString?.nilIfBlank == nil {
+                Text("暂无官方海报")
+                    .font(.caption2)
+            }
+        }
+        .foregroundStyle(.secondary)
     }
 }
 

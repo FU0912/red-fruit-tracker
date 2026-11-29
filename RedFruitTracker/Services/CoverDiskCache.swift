@@ -9,7 +9,7 @@ enum CoverDiskCache {
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             var values = URLResourceValues()
-            values.isExcludedFromBackup = true
+            values.isExcludedFromBackup = false
             try? folder.setResourceValues(values)
             return folder
         } catch {

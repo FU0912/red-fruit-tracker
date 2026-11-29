@@ -299,6 +299,9 @@ actor PublicMetadataService {
         let rankedCoverCandidates = CoverURLSelector.ranked(coverCandidates, title: title)
         let verifiedCoverCandidates = await PortraitCoverProbe.distinctPortraits(from: rankedCoverCandidates)
         let coverURL = verifiedCoverCandidates.first?.candidate.url
+        if let coverURL {
+            ImageProbeCache.saveSelectedCover(urlString: coverURL)
+        }
         let detailSeasons = HTMLMetadata.seasons(in: metadataHTML, baseURL: detailBaseURL)
         let shareSeasons = detailURL == nil ? [] : HTMLMetadata.seasons(in: html, baseURL: url)
         let metadata = PublicSeriesMetadata(
@@ -532,6 +535,18 @@ private enum ImageProbeCache {
         return cache
     }()
 
+    private static let downloadedPortraits: NSCache<NSString, NSData> = {
+        let cache = NSCache<NSString, NSData>()
+        cache.totalCostLimit = 32 * 1024 * 1024
+        return cache
+    }()
+
+    static func saveSelectedCover(urlString: String) {
+        let key = CoverURLSelector.normalizedCacheKey(for: urlString) as NSString
+        guard let data = downloadedPortraits.object(forKey: key) else { return }
+        CoverDiskCache.save(data as Data, for: urlString)
+    }
+
     static func value(for key: String) -> ImageProbeMetadata?? {
         guard let entry = cache.object(forKey: key as NSString), entry.expiresAt > .now else {
             return nil
@@ -551,7 +566,7 @@ private enum ImageProbeCache {
 
         let imageRequest = request
         let metadata = await ImageProbeRequestLimiter.shared.metadata(for: cacheKey) {
-            await loadMetadata(for: imageRequest)
+            await loadMetadata(for: imageRequest, cacheKey: cacheKey)
         }
 
         let lifetime: TimeInterval = metadata == nil ? 15 * 60 : 6 * 60 * 60
@@ -562,7 +577,7 @@ private enum ImageProbeCache {
         return metadata
     }
 
-    private static func loadMetadata(for request: URLRequest) async -> ImageProbeMetadata? {
+    private static func loadMetadata(for request: URLRequest, cacheKey: String) async -> ImageProbeMetadata? {
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               data.count <= 12_000_000,
               let httpResponse = response as? HTTPURLResponse,
@@ -583,11 +598,12 @@ private enum ImageProbeCache {
                 kCGImageSourceThumbnailMaxPixelSize: 32
             ] as CFDictionary
         )
-        return ImageProbeMetadata(
-            width: width.intValue,
-            height: height.intValue,
-            fingerprint: image.flatMap(CoverImageFingerprint.hash(image:))
-        )
+        let fingerprint = image.flatMap(CoverImageFingerprint.hash(image:))
+        if height.intValue > width.intValue, fingerprint != nil,
+           CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete {
+            downloadedPortraits.setObject(data as NSData, forKey: cacheKey as NSString, cost: data.count)
+        }
+        return ImageProbeMetadata(width: width.intValue, height: height.intValue, fingerprint: fingerprint)
     }
 }
 

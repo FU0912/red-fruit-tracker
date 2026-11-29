@@ -34,9 +34,6 @@ enum BackupDestination: String, Identifiable, Sendable {
     func selectFolder(_ folder: URL) throws {
         guard folder.startAccessingSecurityScopedResource() else { throw DestinationError.accessDenied }
         defer { folder.stopAccessingSecurityScopedResource() }
-        guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
-            throw DestinationError.notDirectory
-        }
         let bookmark = try folder.bookmarkData(
             options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil
         )
