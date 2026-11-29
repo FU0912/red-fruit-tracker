@@ -333,6 +333,24 @@ final class RedFruitTrackerUITests: XCTestCase {
         XCTAssertEqual((yearMenu.value as? String)?.replacingOccurrences(of: ",", with: ""), "\(currentYear)年")
     }
 
+    func testBackupFolderPickerUsesCompletionLabel() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--ui-testing-fixture"]
+        app.launch()
+
+        let backupMenu = app.buttons["file-backup-menu"]
+        XCTAssertTrue(backupMenu.waitForExistence(timeout: 5))
+        backupMenu.tap()
+        app.buttons["手动备份设置"].tap()
+        let choosePath = app.buttons["backup-choose-location"]
+        XCTAssertTrue(choosePath.waitForExistence(timeout: 5))
+        choosePath.tap()
+
+        let finish = app.buttons["完成"]
+        let hasFinish = finish.waitForExistence(timeout: 8)
+        XCTAssertTrue(hasFinish, "File picker buttons: \(app.buttons.allElementsBoundByIndex.map(\.label))")
+    }
+
     func testTagRankingOpensFromTitleAndChart() {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing", "--ui-testing-fixture"]

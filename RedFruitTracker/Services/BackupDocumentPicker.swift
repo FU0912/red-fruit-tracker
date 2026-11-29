@@ -3,13 +3,6 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct BackupDocumentPicker: UIViewControllerRepresentable {
-    enum Mode {
-        case restore
-        case selectBackup
-        case export(URL)
-    }
-
-    var mode: Mode = .restore
     let onResult: (Result<URL, Error>) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -17,15 +10,7 @@ struct BackupDocumentPicker: UIViewControllerRepresentable {
     }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker: UIDocumentPickerViewController
-        switch mode {
-        case .restore:
-            picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
-        case .selectBackup:
-            picker = UIDocumentPickerViewController(forOpeningContentTypes: [.json], asCopy: false)
-        case .export(let file):
-            picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
-        }
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
         picker.delegate = context.coordinator
         picker.allowsMultipleSelection = false
         picker.shouldShowFileExtensions = true
