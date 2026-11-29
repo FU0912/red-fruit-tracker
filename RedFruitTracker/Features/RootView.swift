@@ -21,8 +21,6 @@ struct RootView: View {
     @State private var isShowingAdd = false
     @State private var fileBackupFeedback: String?
     @State private var isCreatingBackup = false
-    @State private var manualExport: BackupDestination.ExportFile?
-    @State private var needsManualExportLocation = false
     @State private var isImportingBackup = false
     @State private var backupSettings: BackupDestination?
     @State private var backupSuccessMessage: String?
@@ -141,22 +139,7 @@ struct RootView: View {
                 }
             }
         }
-        .sheet(item: $manualExport) { export in
-            BackupDocumentPicker(mode: .export(export.url)) { result in
-                manualExport = nil
-                export.discard()
-                switch result {
-                case .success:
-                    completeManualBackup(at: export.date)
-                case .failure(let error):
-                    if (error as? CocoaError)?.code != .userCancelled {
-                        fileBackupFeedback = "导出失败。\(error.localizedDescription)"
-                    }
-                }
-            }
-            .interactiveDismissDisabled()
-        }
-        .sheet(item: $backupSettings, onDismiss: { needsManualExportLocation = false }) { destination in
+        .sheet(item: $backupSettings) { destination in
             BackupSettingsView(destination: destination)
         }
         .alert("文件备份与恢复", isPresented: Binding(
@@ -185,36 +168,25 @@ struct RootView: View {
 
     @MainActor
     private func exportBackup() {
-        guard !isCreatingBackup, manualExport == nil else { return }
+        guard !isCreatingBackup else { return }
+        guard BackupDestination.manual.isConfigured else {
+            backupSettings = .manual
+            return
+        }
         isCreatingBackup = true
         Task { @MainActor in
             defer { isCreatingBackup = false }
             do {
                 let archive = try LibraryBackupArchive.export(from: modelContext)
-                if BackupDestination.manual.isConfigured, !needsManualExportLocation {
-                    do {
-                        try await Task.detached(priority: .userInitiated) {
-                            try BackupDestination.manual.write(archive)
-                        }.value
-                        completeManualBackup(at: archive.exportedAt)
-                        return
-                    } catch {
-                        needsManualExportLocation = true
-                    }
-                }
-                manualExport = try await Task.detached(priority: .userInitiated) {
-                    try BackupDestination.manual.prepareBackupForSaving(archive)
+                try await Task.detached(priority: .userInitiated) {
+                    try BackupDestination.manual.write(archive)
                 }.value
+                lastFileBackupTimestamp = archive.exportedAt.timeIntervalSince1970
+                showBackupSuccessToast("备份成功")
             } catch {
                 fileBackupFeedback = "导出失败。\(error.localizedDescription)"
             }
         }
-    }
-
-    @MainActor
-    private func completeManualBackup(at date: Date) {
-        lastFileBackupTimestamp = date.timeIntervalSince1970
-        showBackupSuccessToast("备份成功")
     }
 
     @MainActor
@@ -415,157 +387,54 @@ struct RootView: View {
 
 private struct BackupSettingsView: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.modelContext) private var modelContext
-    @AppStorage(AutomaticFileBackupService.statusKey) private var automaticStatus = "尚未设置备份位置"
-    @AppStorage("redFruitTracker.lastFileBackupTimestamp") private var lastFileBackupTimestamp = 0.0
-
     let destination: BackupDestination
-    @State private var preparedBackup: BackupDestination.ExportFile?
-    @State private var isSelectingBackup = false
-    @State private var pendingSelection: BackupDestination.SavedFile?
-    @State private var statusMessage: String?
-    @State private var isWorking = false
+    @State private var browser: BackupFolderBrowser?
     @State private var errorMessage: String?
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("当前保存位置") {
+                Section("当前备份路径") {
                     Text(destination.locationName ?? "尚未设置")
-                    if destination == .automatic, destination.isConfigured {
-                        Text(automaticStatus)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
                 }
-
-                Section {
-                    Button("选择已有备份文件") {
-                        errorMessage = nil
-                        isSelectingBackup = true
-                    }
+                Button(destination.isConfigured ? "更换备份路径" : "选择备份路径", action: chooseFolder)
                     .accessibilityIdentifier("backup-choose-location")
-                    Button("存放一份新备份", action: prepareBackup)
-                } footer: {
-                    Text("在 iCloud 云盘的 \(destination.suggestedFolderName) 中点选实际的 JSON 文件。之后会持续更新选中的文件。")
-                }
-
-                if let pendingSelection {
-                    Section("本次选定") {
-                        Text(pendingSelection.name)
-                    }
-                }
-
-                if destination == .automatic {
-                    Section {
-                        Text("每天由 iOS 安排备份。打开 App 时会补做当天尚未完成的备份。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                if isWorking {
-                    ProgressView()
-                }
-
-                if let statusMessage {
-                    Label(statusMessage, systemImage: "checkmark.circle")
-                }
                 if let errorMessage {
-                    Label(errorMessage, systemImage: "exclamationmark.circle")
+                    Text(errorMessage)
                         .foregroundStyle(.red)
-                        .accessibilityIdentifier("backup-location-error")
                 }
             }
-            .disabled(isWorking)
             .navigationTitle(destination.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
-                        .disabled(isWorking)
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成", action: confirmSelection)
-                        .disabled(isWorking || pendingSelection == nil)
-                }
-            }
-        }
-        .interactiveDismissDisabled(isWorking || pendingSelection != nil)
-        .sheet(item: $preparedBackup) { backup in
-            BackupDocumentPicker(mode: .export(backup.url)) { result in
-                preparedBackup = nil
-                backup.discard()
-                switch result {
-                case .success:
-                    if destination == .manual {
-                        lastFileBackupTimestamp = backup.date.timeIntervalSince1970
-                    }
-                    statusMessage = "备份已存放。点「选择已有备份文件」可关联这份备份。"
-                case .failure(let error):
-                    showError(error)
-                }
-            }
-            .interactiveDismissDisabled()
-        }
-        .sheet(isPresented: $isSelectingBackup) {
-            BackupDocumentPicker(mode: .selectBackup) { result in
-                defer { isSelectingBackup = false }
-                do {
-                    let selected = try result.get()
-                    pendingSelection = nil
-                    pendingSelection = try destination.captureSavedFile(selected)
-                    statusMessage = nil
-                } catch {
-                    showError(error)
-                }
-            }
-            .interactiveDismissDisabled()
-        }
-    }
-
-    private func prepareBackup() {
-        errorMessage = nil
-        statusMessage = nil
-        isWorking = true
-        let target = destination
-        Task { @MainActor in
-            defer { isWorking = false }
-            do {
-                let archive = try LibraryBackupArchive.export(from: modelContext)
-                preparedBackup = try await Task.detached(priority: .userInitiated) {
-                    try target.prepareBackupForSaving(archive)
-                }.value
-            } catch {
-                showError(error)
             }
         }
     }
 
-    private func confirmSelection() {
-        guard let pendingSelection else { return }
+    private func chooseFolder() {
         errorMessage = nil
-        isWorking = true
-        let target = destination
-        Task { @MainActor in
-            defer { isWorking = false }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard let window = scenes.lazy.filter({ $0.activationState == .foregroundActive })
+            .compactMap({ $0.windows.first(where: \.isKeyWindow) }).first else {
+            errorMessage = "目前无法显示文件夹列表，请再试一次。"
+            return
+        }
+
+        browser = BackupFolderBrowser(over: window) { folder in
+            defer { browser = nil }
+            guard let folder else { return }
             do {
-                try await Task.detached(priority: .userInitiated) {
-                    try target.confirmSavedFile(pendingSelection)
-                }.value
-                if target == .automatic {
+                try destination.saveFolder(folder)
+                if destination == .automatic {
                     AutomaticFileBackupService.scheduleNextRun()
                 }
                 dismiss()
             } catch {
-                errorMessage = "持续更新位置设置失败。\(error.localizedDescription)"
+                errorMessage = error.localizedDescription
             }
-        }
-    }
-
-    private func showError(_ error: Error) {
-        if (error as? CocoaError)?.code != .userCancelled {
-            errorMessage = error.localizedDescription
         }
     }
 }
