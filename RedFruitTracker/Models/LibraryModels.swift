@@ -363,7 +363,7 @@ enum HeatTrendGranularity {
     }
 }
 
-struct BatchRefreshProgress: Equatable {
+struct BatchRefreshProgress: Codable, Equatable {
     let total: Int
     private(set) var succeeded = 0
     private(set) var failed = 0

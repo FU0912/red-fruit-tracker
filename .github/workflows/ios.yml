@@ -35,8 +35,12 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Show Xcode version
-        run: xcodebuild -version
+      - name: Select Xcode with the iOS 26 SDK
+        run: |
+          xcode_path="$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' -type d | sort | tail -n 1)"
+          test -n "$xcode_path"
+          echo "DEVELOPER_DIR=$xcode_path/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$xcode_path/Contents/Developer" xcodebuild -version
 
       - name: Install XcodeGen
         run: |
@@ -48,6 +52,7 @@ jobs:
         run: xcodegen generate --spec project.yml
 
       - name: Build for iOS Simulator
+        if: ${{ inputs.package_only != true }}
         run: |
           set -o pipefail
           xcodebuild build \
@@ -108,7 +113,7 @@ jobs:
           exit $test_status
 
       - name: Package simulator app
-        if: always()
+        if: ${{ always() && inputs.package_only != true }}
         run: |
           app_path="build/DerivedData/Build/Products/Debug-iphonesimulator/RedFruitTracker.app"
           if [ -d "$app_path" ]; then
@@ -138,6 +143,7 @@ jobs:
           app_path="build/RedFruitTracker.xcarchive/Products/Applications/RedFruitTracker.app"
           if [ -d "$app_path" ]; then
             mkdir -p build/ipa/Payload
+            mkdir -p artifacts
             cp -R "$app_path" build/ipa/Payload/
             short_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app_path/Info.plist")
             build_number=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_path/Info.plist")

@@ -98,6 +98,7 @@ struct RootView: View {
         .task {
             refreshPendingShare()
             schedulePendingShareRetry()
+            BackgroundMetadataRefresh.shared.resumeIfPending(in: modelContext)
             AutomaticFileBackupService.scheduleNextRun()
             await AutomaticFileBackupService.runIfDue(context: modelContext)
             presentAutomaticBackupFailureIfNeeded()
@@ -106,6 +107,7 @@ struct RootView: View {
             if newPhase == .active {
                 refreshPendingShare()
                 schedulePendingShareRetry()
+                BackgroundMetadataRefresh.shared.resumeIfPending(in: modelContext)
                 AutomaticFileBackupService.scheduleNextRun()
                 Task { @MainActor in
                     await AutomaticFileBackupService.runIfDue(context: modelContext)
@@ -419,11 +421,7 @@ private struct LibraryView: View {
 
     @AppStorage("redFruitTracker.officialRatingTrendCleaned") private var didClearLegacyRatingTrend = false
     @State private var searchText = ""
-    @State private var isRefreshingAll = false
-    @State private var refreshProgress = BatchRefreshProgress(total: 0)
-    @State private var refreshTask: Task<Void, Never>?
-    @State private var isStoppingRefresh = false
-    @State private var refreshNotice: String?
+    private let refresh = BackgroundMetadataRefresh.shared
     @State private var selectedSeries: SeriesRecord?
     @State private var seriesToDelete: SeriesRecord?
     @State private var deletionErrorMessage: String?
@@ -449,11 +447,12 @@ private struct LibraryView: View {
                     VStack(spacing: 0) {
                         LibraryHeader(
                             searchText: $searchText,
-                            isRefreshing: isRefreshingAll,
-                            progress: refreshProgress,
-                            isStopping: isStoppingRefresh,
-                            onCancel: cancelRefresh,
-                            onRefreshAll: refreshAllMetadata,
+                            isRefreshing: refresh.isRunning,
+                            progress: refresh.progress,
+                            refreshStatus: refresh.status,
+                            isStopping: refresh.isStopping,
+                            onCancel: refresh.stop,
+                            onRefreshAll: { refresh.start(in: modelContext) },
                             onExportBackup: onExportBackup,
                             onImportBackup: onImportBackup
                         )
@@ -467,11 +466,12 @@ private struct LibraryView: View {
                     List {
                         LibraryHeader(
                             searchText: $searchText,
-                            isRefreshing: isRefreshingAll,
-                            progress: refreshProgress,
-                            isStopping: isStoppingRefresh,
-                            onCancel: cancelRefresh,
-                            onRefreshAll: refreshAllMetadata,
+                            isRefreshing: refresh.isRunning,
+                            progress: refresh.progress,
+                            refreshStatus: refresh.status,
+                            isStopping: refresh.isStopping,
+                            onCancel: refresh.stop,
+                            onRefreshAll: { refresh.start(in: modelContext) },
                             onExportBackup: onExportBackup,
                             onImportBackup: onImportBackup
                         )
@@ -591,14 +591,6 @@ private struct LibraryView: View {
             } message: {
                 Text(deletionErrorMessage ?? "")
             }
-            .alert("公开资料更新", isPresented: Binding(
-                get: { refreshNotice != nil },
-                set: { if !$0 { refreshNotice = nil } }
-            )) {
-                Button("好", role: .cancel) { refreshNotice = nil }
-            } message: {
-                Text(refreshNotice ?? "")
-            }
             .task {
                 clearLegacyRatingTrend()
                 RecentSeriesWidgetSnapshot.refresh(series: series)
@@ -674,92 +666,15 @@ private struct LibraryView: View {
         }
     }
 
-    private func refreshAllMetadata() {
-        startRefresh(showNotice: true)
-    }
-
-    private func startRefresh(showNotice: Bool) {
-        guard !isRefreshingAll, refreshTask == nil else { return }
-        if ProcessInfo.processInfo.arguments.contains("--ui-testing-refresh") {
-            isRefreshingAll = true
-            isStoppingRefresh = false
-            refreshProgress = BatchRefreshProgress(total: series.count)
-            refreshTask = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 30_000_000_000)
-                isRefreshingAll = false
-                isStoppingRefresh = false
-                refreshTask = nil
-            }
-            return
-        }
-        refreshTask = Task { @MainActor in
-            await refreshAllMetadata(showNotice: showNotice)
-            refreshTask = nil
-        }
-    }
-
-    private func cancelRefresh() {
-        isStoppingRefresh = true
-        refreshTask?.cancel()
-    }
-
-    @MainActor
-    private func refreshAllMetadata(showNotice: Bool) async {
-        guard !isRefreshingAll else { return }
-        let taskToCancel = refreshTask
-        let backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "RedFruitTracker.BatchRefresh") {
-            taskToCancel?.cancel()
-        }
-        defer {
-            if backgroundTaskID != .invalid {
-                UIApplication.shared.endBackgroundTask(backgroundTaskID)
-            }
-        }
-        isRefreshingAll = true
-        isStoppingRefresh = false
-        defer { isRefreshingAll = false; isStoppingRefresh = false }
-
-        let candidates = series.compactMap { item -> (SeriesRecord, URL)? in
-            guard let sourceURL = item.sourceURL,
-                  let url = URL(string: sourceURL),
-                  ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return nil }
-            return (item, url)
-        }
-        refreshProgress = BatchRefreshProgress(total: candidates.count)
-        let skipped = series.count - candidates.count
-
-        for (item, _) in candidates {
-            if Task.isCancelled { break }
-            do {
-                _ = try await MetadataRefreshService.refresh(item, in: modelContext)
-                refreshProgress.record(success: true)
-            } catch {
-                if Task.isCancelled { break }
-                refreshProgress.record(success: false)
-            }
-        }
-
-        if showNotice {
-            let status = Task.isCancelled ? "已停止更新" : "更新完成"
-            refreshNotice = "\(status)：已处理 \(refreshProgress.completed)/\(refreshProgress.total) 部，成功 \(refreshProgress.succeeded) 部，失败 \(refreshProgress.failed) 部。"
-                + (skipped > 0 ? "另有 \(skipped) 部没有网页链接，已跳过。" : "")
-                + "个人评分、点评、观看状态和书架顺序均保留。"
-        }
-        RecentSeriesWidgetSnapshot.refresh(series: series)
-        BackgroundMetadataRefresh.scheduleNextRun()
-    }
 }
 
 private struct LibraryHeader: View {
     @AppStorage("redFruitTracker.lastFileBackupTimestamp") private var lastBackupTimestamp = 0.0
-    @AppStorage("redFruitTracker.backgroundRefreshInProgress") private var backgroundRefreshInProgress = false
-    @AppStorage("redFruitTracker.backgroundRefreshProgress") private var backgroundRefreshProgress = ""
-    @AppStorage("redFruitTracker.backgroundRefreshTotal") private var backgroundRefreshTotal = 0
-    @AppStorage("redFruitTracker.backgroundRefreshCompleted") private var backgroundRefreshCompleted = 0
     @AppStorage("redFruitTracker.automaticFileBackupStatus") private var automaticBackupStatus = "尚未设置备份目录"
     @Binding var searchText: String
     let isRefreshing: Bool
     let progress: BatchRefreshProgress
+    let refreshStatus: String
     let isStopping: Bool
     let onCancel: () -> Void
     let onRefreshAll: () -> Void
@@ -849,29 +764,11 @@ private struct LibraryHeader: View {
 
             }
 
-            if !backgroundRefreshProgress.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Label(
-                        backgroundRefreshInProgress ? "后台资料更新中" : "后台资料更新",
-                        systemImage: backgroundRefreshInProgress ? "arrow.triangle.2.circlepath" : "clock.arrow.circlepath"
-                    )
-                    .font(.caption.weight(.semibold))
+            if !isRefreshing, !refreshStatus.isEmpty {
+                Text(refreshStatus)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
-
-                    if backgroundRefreshInProgress {
-                        ProgressView(
-                            value: Double(backgroundRefreshCompleted),
-                            total: Double(max(backgroundRefreshTotal, 1))
-                        )
-                        .accessibilityIdentifier("background-refresh-progress")
-                    }
-
-                    Text(backgroundRefreshProgress)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("background-refresh-status")
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("background-refresh-status")
             }
 
             HStack(spacing: 8) {

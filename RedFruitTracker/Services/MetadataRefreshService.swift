@@ -4,6 +4,7 @@ import SwiftData
 enum MetadataRefreshOutcome {
     case updated
     case alreadyRunning
+    case removed
 }
 
 @MainActor
@@ -23,6 +24,17 @@ enum MetadataRefreshService {
 
         let metadata = try await PublicMetadataService.shared.fetch(from: url)
         try Task.checkCancellation()
+        guard series.modelContext != nil, !series.isDeleted else { return .removed }
+
+        let existingCover = series.coverURL
+        let shouldReplaceCover = existingCover == nil || CoverURLSelector.shouldReplaceExisting(existingCover)
+        let existingCoverIsLandscape = if let existingCover, !shouldReplaceCover {
+            await CoverImageProbe.orientation(urlString: existingCover) == .landscape
+        } else {
+            false
+        }
+        try Task.checkCancellation()
+        guard series.modelContext != nil, !series.isDeleted else { return .removed }
 
         let seasons: [SeasonRecord]
         let episodes: [EpisodeRecord]
@@ -46,15 +58,6 @@ enum MetadataRefreshService {
                 sortBy: [SortDescriptor(\.capturedAt, order: .reverse)]
             )).first
             : nil
-
-        let existingCover = series.coverURL
-        let shouldReplaceCover = existingCover == nil || CoverURLSelector.shouldReplaceExisting(existingCover)
-        let existingCoverIsLandscape = if let existingCover, !shouldReplaceCover {
-            await CoverImageProbe.orientation(urlString: existingCover) == .landscape
-        } else {
-            false
-        }
-        try Task.checkCancellation()
 
         if shouldReplaceCover {
             if let cover = metadata.coverURL?.trimmingCharacters(in: .whitespacesAndNewlines), !cover.isEmpty {
