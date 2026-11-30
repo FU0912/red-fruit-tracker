@@ -29,7 +29,7 @@ permissions:
 
 jobs:
   simulator:
-    if: ${{ !startsWith(github.ref, 'refs/heads/codex/folder-picker-probe-') }}
+    if: ${{ !startsWith(github.ref, 'refs/heads/codex/folder-picker-probe-') && !startsWith(github.ref, 'refs/heads/codex/uikit-pdf-picker-probe-') }}
     runs-on: macos-15-intel
 
     steps:
@@ -287,3 +287,71 @@ jobs:
         with:
           name: folder-picker-probe-build-log
           path: folder-picker-probe-build.log
+
+  uikit-pdf-picker-probe:
+    if: ${{ startsWith(github.ref, 'refs/heads/codex/uikit-pdf-picker-probe-') }}
+    runs-on: macos-15-intel
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Select Xcode with the iOS 26 SDK
+        run: |
+          xcode_path="$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' -type d | sort | tail -n 1)"
+          test -n "$xcode_path"
+          echo "DEVELOPER_DIR=$xcode_path/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$xcode_path/Contents/Developer" xcodebuild -version
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - name: Generate pure UIKit PDF picker project
+        working-directory: UIKitPDFPickerProbe
+        run: xcodegen generate --spec project.yml
+
+      - name: Build pure UIKit PDF picker app
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project UIKitPDFPickerProbe/UIKitPDFPickerProbe.xcodeproj \
+            -scheme UIKitPDFPickerProbe \
+            -destination 'generic/platform=iOS' \
+            -sdk iphoneos \
+            -configuration Debug \
+            -archivePath build/UIKitPDFPickerProbe.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            | tee uikit-pdf-picker-probe-build.log
+
+      - name: Package unsigned pure UIKit PDF picker IPA
+        run: |
+          set -euo pipefail
+          app_path="build/UIKitPDFPickerProbe.xcarchive/Products/Applications/UIKitPDFPickerProbe.app"
+          test -d "$app_path"
+          mkdir -p build/UIKitPDFPickerProbe-ipa/Payload artifacts
+          cp -R "$app_path" build/UIKitPDFPickerProbe-ipa/Payload/
+          (cd build/UIKitPDFPickerProbe-ipa && zip -qry "$GITHUB_WORKSPACE/artifacts/UIKitPDFPickerProbe.ipa" Payload)
+          plutil -lint "$app_path/Info.plist"
+
+      - name: Publish pure UIKit PDF picker IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="uikit-pdf-picker-probe-${GITHUB_RUN_NUMBER}"
+          gh release create "$tag" \
+            --target "$GITHUB_SHA" \
+            --title "Pure UIKit PDF picker probe ${GITHUB_RUN_NUMBER}" \
+            --notes "Independent UIKit-only PDF document-picker probe. The app has one button. Its root UIViewController creates UIDocumentPickerViewController and directly implements UIDocumentPickerDelegate. It is separate from backup and restore features." \
+            --prerelease
+          gh release upload "$tag" artifacts/UIKitPDFPickerProbe.ipa
+
+      - name: Upload pure UIKit PDF picker build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: uikit-pdf-picker-probe-build-log
+          path: uikit-pdf-picker-probe-build.log
