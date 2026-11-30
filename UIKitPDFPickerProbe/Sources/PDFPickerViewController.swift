@@ -47,7 +47,7 @@ final class PDFPickerViewController: UIViewController, UIDocumentPickerDelegate 
     }
 
     @objc private func selectPDF() {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.pdf], asCopy: false)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.pdf], asCopy: true)
         picker.delegate = self
         picker.allowsMultipleSelection = false
 
