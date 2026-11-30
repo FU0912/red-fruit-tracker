@@ -71,6 +71,7 @@ final class PDFPickerViewController: UIViewController, UIDocumentPickerDelegate,
         ])
 
         record("应用启动，等待选择文件夹")
+        record("实际运行 iOS 版本 · \(UIDevice.current.systemVersion)")
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -83,11 +84,11 @@ final class PDFPickerViewController: UIViewController, UIDocumentPickerDelegate,
         receivedPickerCallback = false
         record("用户点击「选择文件夹」")
 
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder])
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
         record("Picker 实例已创建 · UIDocumentPickerViewController")
 
         picker.allowsMultipleSelection = false
-        record("参数配置完成 · contentTypes=[folder] · asCopy=系统默认（未显式传入） · allowsMultipleSelection=false · mode=\(picker.documentPickerMode)")
+        record("参数配置完成 · contentTypes=[folder] · asCopy=false · allowsMultipleSelection=false · mode=\(picker.documentPickerMode)")
 
         picker.delegate = self
         record("Delegate 已绑定 · delegateIsSelf=\(picker.delegate === self) · picker=\(ObjectIdentifier(picker))")
