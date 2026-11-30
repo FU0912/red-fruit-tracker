@@ -83,11 +83,11 @@ final class PDFPickerViewController: UIViewController, UIDocumentPickerDelegate,
         receivedPickerCallback = false
         record("用户点击「选择文件夹」")
 
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder])
         record("Picker 实例已创建 · UIDocumentPickerViewController")
 
         picker.allowsMultipleSelection = false
-        record("参数配置完成 · contentTypes=[folder] · asCopy=false · allowsMultipleSelection=false · mode=\(picker.documentPickerMode)")
+        record("参数配置完成 · contentTypes=[folder] · asCopy=系统默认（未显式传入） · allowsMultipleSelection=false · mode=\(picker.documentPickerMode)")
 
         picker.delegate = self
         record("Delegate 已绑定 · delegateIsSelf=\(picker.delegate === self) · picker=\(ObjectIdentifier(picker))")
