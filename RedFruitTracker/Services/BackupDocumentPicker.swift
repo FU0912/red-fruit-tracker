@@ -3,7 +3,7 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct BackupDocumentPicker: UIViewControllerRepresentable {
-    var exportURL: URL? = nil
+    var authorizesFolder = false
     let onResult: (Result<URL, Error>) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -12,8 +12,8 @@ struct BackupDocumentPicker: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         let picker: UIDocumentPickerViewController
-        if let exportURL {
-            picker = UIDocumentPickerViewController(forExporting: [exportURL], asCopy: true)
+        if authorizesFolder {
+            picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
         } else {
             picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
         }

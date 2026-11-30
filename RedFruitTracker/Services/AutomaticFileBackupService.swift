@@ -20,7 +20,7 @@ enum AutomaticFileBackupService {
     }
 
     static func scheduleNextRun(now: Date = .now, calendar: Calendar = .autoupdatingCurrent) {
-        guard BackupDestination.automatic.isConfigured else { return }
+        guard BackupDestination.isConfigured else { return }
         let startOfToday = calendar.startOfDay(for: now)
         let nextMidnight = calendar.date(byAdding: .day, value: 1, to: startOfToday)
             ?? now.addingTimeInterval(24 * 60 * 60)
@@ -45,7 +45,7 @@ enum AutomaticFileBackupService {
         calendar: Calendar = .autoupdatingCurrent
     ) async {
         guard UserDefaults.standard.string(forKey: lastBackupDayKey) != dayKey(for: now, calendar: calendar),
-              BackupDestination.automatic.isConfigured,
+              BackupDestination.isConfigured,
               !isWriting else { return }
         do {
             try await writeBackup(context: context, now: now, calendar: calendar)
