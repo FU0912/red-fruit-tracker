@@ -19,6 +19,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
 final class PDFPickerViewController: UIViewController, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
     private let choosePDFButton = UIButton(type: .system)
+    private let copyLogButton = UIButton(type: .system)
     private let logView = UITextView()
     private var pendingResultAlert: UIAlertController?
     private var receivedPickerCallback = false
@@ -27,12 +28,19 @@ final class PDFPickerViewController: UIViewController, UIDocumentPickerDelegate,
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
 
-        choosePDFButton.setTitle("选择 PDF 文件", for: .normal)
+        choosePDFButton.setTitle("选择文件夹", for: .normal)
         choosePDFButton.titleLabel?.font = .systemFont(ofSize: 18, weight: .semibold)
         choosePDFButton.configuration = .filled()
         choosePDFButton.addTarget(self, action: #selector(selectPDF), for: .touchUpInside)
         choosePDFButton.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(choosePDFButton)
+
+        copyLogButton.setTitle("复制日志", for: .normal)
+        copyLogButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
+        copyLogButton.configuration = .bordered()
+        copyLogButton.addTarget(self, action: #selector(copyLog), for: .touchUpInside)
+        copyLogButton.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(copyLogButton)
 
         logView.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         logView.textColor = .label
@@ -53,42 +61,57 @@ final class PDFPickerViewController: UIViewController, UIDocumentPickerDelegate,
             choosePDFButton.leadingAnchor.constraint(greaterThanOrEqualTo: view.layoutMarginsGuide.leadingAnchor),
             choosePDFButton.trailingAnchor.constraint(lessThanOrEqualTo: view.layoutMarginsGuide.trailingAnchor),
             choosePDFButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 52),
-            logView.topAnchor.constraint(equalTo: choosePDFButton.bottomAnchor, constant: 18),
+            copyLogButton.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            copyLogButton.topAnchor.constraint(equalTo: choosePDFButton.bottomAnchor, constant: 6),
+            copyLogButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 40),
+            logView.topAnchor.constraint(equalTo: copyLogButton.bottomAnchor, constant: 8),
             logView.leadingAnchor.constraint(equalTo: view.layoutMarginsGuide.leadingAnchor),
             logView.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor),
             logView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16)
         ])
 
-        record("应用启动，等待选择 PDF 文件")
+        record("应用启动，等待选择文件夹")
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        record("主界面显示")
         presentPendingResultAlertIfPossible()
     }
 
     @objc private func selectPDF() {
         receivedPickerCallback = false
-        record("用户点击「选择 PDF 文件」")
+        record("用户点击「选择文件夹」")
 
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.pdf], asCopy: true)
-        picker.delegate = self
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        record("Picker 实例已创建 · UIDocumentPickerViewController")
+
         picker.allowsMultipleSelection = false
+        record("参数配置完成 · contentTypes=[folder] · asCopy=false · allowsMultipleSelection=false · mode=\(picker.documentPickerMode)")
 
-        record("创建 PDF Picker · type=pdf · asCopy=true · mode=\(picker.documentPickerMode) · allowsMultipleSelection=false · delegateIsSelf=\(picker.delegate === self) · picker=\(ObjectIdentifier(picker))")
-        record("调用 present 呈现系统 PDF 选择器")
+        picker.delegate = self
+        record("Delegate 已绑定 · delegateIsSelf=\(picker.delegate === self) · picker=\(ObjectIdentifier(picker))")
+
+        record("开始 present 呈现系统文件夹选择器")
         present(picker, animated: true) { [weak self, weak picker] in
             guard let self, let picker else { return }
             picker.presentationController?.delegate = self
-            record("PDF Picker 呈现完成 · picker=\(ObjectIdentifier(picker)) · delegateIsSelf=\(picker.delegate === self) · presentationDelegateIsSelf=\(picker.presentationController?.delegate === self)")
+            record("present 完成 · picker=\(ObjectIdentifier(picker)) · delegateIsSelf=\(picker.delegate === self) · presentationDelegateIsSelf=\(picker.presentationController?.delegate === self)")
         }
+    }
+
+    @objc private func copyLog() {
+        record("用户点击「复制日志」")
+        record("正在复制当前完整诊断日志")
+        UIPasteboard.general.string = logView.text ?? ""
+        record("诊断日志已复制到剪贴板")
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         receivedPickerCallback = true
         let selectedURL = urls.first
         record("【成功回调】didPickDocumentsAt · picker=\(ObjectIdentifier(controller)) · delegateIsSelf=\(controller.delegate === self)")
-        record("URL 数量：\(urls.count)")
+        record("返回 URL 数量：\(urls.count)")
         for (index, url) in urls.enumerated() {
             record("URL[\(index)]：\(url.absoluteString)")
             record("路径[\(index)]：\(url.path)")
@@ -98,18 +121,21 @@ final class PDFPickerViewController: UIViewController, UIDocumentPickerDelegate,
             UIPasteboard.general.string = selectedURL.absoluteString
             record("首个 URL 已复制到剪贴板")
             pendingResultAlert = UIAlertController(
-                title: "PDF 选择成功",
-                message: "已收到文件 URL，并复制到剪贴板。\n\n\(selectedURL.absoluteString)",
+                title: "文件夹选择成功",
+                message: "已收到文件夹 URL，并复制到剪贴板。\n\n\(selectedURL.absoluteString)",
                 preferredStyle: .alert
             )
         } else {
+            record("异常：成功回调执行，但 URL 数量为 0")
             pendingResultAlert = UIAlertController(
                 title: "回调没有返回 URL",
                 message: "didPickDocumentsAt 已触发，但 URL 数量为 0。",
                 preferredStyle: .alert
             )
         }
-        pendingResultAlert?.addAction(UIAlertAction(title: "好", style: .default))
+        pendingResultAlert?.addAction(UIAlertAction(title: "好", style: .default) { [weak self] _ in
+            self?.record("用户关闭结果提示")
+        })
         DispatchQueue.main.async { [weak self] in
             self?.presentPendingResultAlertIfPossible()
         }
@@ -120,31 +146,40 @@ final class PDFPickerViewController: UIViewController, UIDocumentPickerDelegate,
         record("【取消回调】documentPickerWasCancelled · picker=\(ObjectIdentifier(controller)) · delegateIsSelf=\(controller.delegate === self)")
         pendingResultAlert = UIAlertController(
             title: "系统返回取消",
-            message: "收到 documentPickerWasCancelled，没有收到文件 URL。",
+            message: "收到 documentPickerWasCancelled，没有收到文件夹 URL。",
             preferredStyle: .alert
         )
-        pendingResultAlert?.addAction(UIAlertAction(title: "好", style: .default))
+        pendingResultAlert?.addAction(UIAlertAction(title: "好", style: .default) { [weak self] _ in
+            self?.record("用户关闭取消提示")
+        })
         DispatchQueue.main.async { [weak self] in
             self?.presentPendingResultAlertIfPossible()
         }
     }
 
     func presentationControllerWillDismiss(_ presentationController: UIPresentationController) {
-        record("系统选择器即将关闭 · didReceiveDelegateCallback=\(receivedPickerCallback)")
+        record("系统文件夹选择器即将关闭 · didReceiveDelegateCallback=\(receivedPickerCallback)")
     }
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        record("系统选择器已关闭 · didReceiveDelegateCallback=\(receivedPickerCallback)")
+        record("系统文件夹选择器已关闭 · didReceiveDelegateCallback=\(receivedPickerCallback)")
     }
 
     func presentationControllerDidAttemptToDismiss(_ presentationController: UIPresentationController) {
-        record("系统选择器收到下滑关闭尝试 · didReceiveDelegateCallback=\(receivedPickerCallback)")
+        record("系统文件夹选择器收到下滑关闭尝试 · didReceiveDelegateCallback=\(receivedPickerCallback)")
     }
 
     private func presentPendingResultAlertIfPossible() {
-        guard let alert = pendingResultAlert, presentedViewController == nil else { return }
+        guard let alert = pendingResultAlert else { return }
+        guard presentedViewController == nil else {
+            record("结果提示暂缓显示 · 当前仍有界面正在呈现")
+            return
+        }
         pendingResultAlert = nil
-        present(alert, animated: true)
+        record("开始呈现结果提示 · title=\(alert.title ?? "")")
+        present(alert, animated: true) { [weak self] in
+            self?.record("结果提示呈现完成 · title=\(alert.title ?? "")")
+        }
     }
 
     private func record(_ message: String) {
