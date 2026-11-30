@@ -24,15 +24,15 @@ struct FolderPickerProbeView: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 16) {
-                Text("临时测试普通文件选择回调。进入 iCloud Drive，选择一个普通文件，点右上角「打开」，等待 10 秒。")
+                Text("临时测试 PDF 文件选择回调。进入 iCloud Drive，选择一个 PDF 文件，点右上角「打开」，等待 10 秒。")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
 
                 Button {
-                    log.record("开始普通文件对照 · forOpeningContentTypes [.item], asCopy=false")
+                    log.record("开始 PDF 文件对照 · forOpeningContentTypes [.pdf], asCopy=false")
                     isShowingPicker = true
                 } label: {
-                    Label("选择普通文件", systemImage: "doc")
+                    Label("选择 PDF 文件", systemImage: "doc.text")
                         .frame(maxWidth: .infinity, minHeight: 48)
                 }
                 .buttonStyle(.borderedProminent)
@@ -40,7 +40,7 @@ struct FolderPickerProbeView: View {
                 .disabled(isShowingPicker)
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("系统返回的文件 URL")
+                    Text("系统返回的 PDF URL")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Text(selectedPath)
@@ -74,7 +74,7 @@ struct FolderPickerProbeView: View {
                 .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
             }
             .padding(16)
-            .navigationTitle("普通文件回调探针")
+            .navigationTitle("PDF 回调探针")
         }
         .background {
             FolderPickerProbePresenter(isPresented: $isShowingPicker) { event in
@@ -150,14 +150,14 @@ private final class FolderPickerHostController: UIViewController, UIDocumentPick
                 return
             }
 
-            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false)
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.pdf], asCopy: false)
             picker.allowsMultipleSelection = false
             picker.delegate = self
             retainedPicker = picker
             receivedDelegateCallback = false
 
             record(
-                "创建普通文件 Picker · type=item · asCopy=false · documentPickerMode=\(picker.documentPickerMode == .open ? "open" : "other") · allowsMultipleSelection=false · Host=\(identifier) · Picker=\(ObjectIdentifier(picker)) · delegateIsHost=\(picker.delegate === self)"
+                "创建 PDF Picker · type=pdf · asCopy=false · documentPickerMode=\(picker.documentPickerMode == .open ? "open" : "other") · allowsMultipleSelection=false · Host=\(identifier) · Picker=\(ObjectIdentifier(picker)) · delegateIsHost=\(picker.delegate === self)"
             )
 
             present(picker, animated: true) { [weak self, weak picker] in
