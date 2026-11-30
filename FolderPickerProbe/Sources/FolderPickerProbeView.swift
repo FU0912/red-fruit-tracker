@@ -19,17 +19,17 @@ private final class ProbeLog: ObservableObject {
 struct FolderPickerProbeView: View {
     @StateObject private var log = ProbeLog()
     @State private var isShowingPicker = false
-    @State private var selectedPath = "尚未选择文件夹"
+    @State private var selectedPath = "尚未收到文件夹 URL"
 
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 16) {
-                Text("只验证文件夹选择器回调、目录访问授权和 Bookmark 保存，不会创建备份文件。")
+                Text("仅测试系统文件夹选择器回调，不创建备份、不保存 Bookmark。进入 BackupTest，点右上角「打开」并等待 10 秒。")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
 
                 Button {
-                    log.record("打开文件夹选择器")
+                    log.record("用户点击「选择文件夹」")
                     isShowingPicker = true
                 } label: {
                     Label("选择文件夹", systemImage: "folder")
@@ -39,7 +39,7 @@ struct FolderPickerProbeView: View {
                 .accessibilityIdentifier("probe-open-folder-picker")
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("选中的目录")
+                    Text("系统返回的目录 URL")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Text(selectedPath)
@@ -78,8 +78,8 @@ struct FolderPickerProbeView: View {
         .background {
             FolderPickerProbePresenter(isPresented: $isShowingPicker) { event in
                 log.record(event.message)
-                if let path = event.selectedPath {
-                    selectedPath = path
+                if let selectedURL = event.selectedURL {
+                    selectedPath = selectedURL.absoluteString
                 }
             }
             .frame(width: 0, height: 0)
@@ -92,173 +92,131 @@ struct FolderPickerProbeView: View {
 
 private struct PickerEvent {
     let message: String
-    let selectedPath: String?
+    let selectedURL: URL?
 }
 
 private struct FolderPickerProbePresenter: UIViewControllerRepresentable {
     @Binding var isPresented: Bool
     let onEvent: (PickerEvent) -> Void
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator()
-    }
-
-    func makeUIViewController(context: Context) -> UIViewController {
-        let host = UIViewController()
+    func makeUIViewController(context: Context) -> FolderPickerHostController {
+        let host = FolderPickerHostController()
         host.view.backgroundColor = .clear
-        context.coordinator.update(isPresented: $isPresented, onEvent: onEvent)
-        context.coordinator.record("稳定 Presenter host 创建 · Coordinator=\(context.coordinator.identifier)")
+        host.update(isPresented: $isPresented, onEvent: onEvent)
+        host.record("长期存活的 UIKit Host 创建 · Host=\(host.identifier)")
         return host
     }
 
-    func updateUIViewController(_ host: UIViewController, context: Context) {
-        let coordinator = context.coordinator
-        coordinator.update(isPresented: $isPresented, onEvent: onEvent)
-        guard isPresented, !coordinator.isPresenting else { return }
+    func updateUIViewController(_ host: FolderPickerHostController, context: Context) {
+        host.update(isPresented: $isPresented, onEvent: onEvent)
+        guard isPresented else { return }
+        host.presentFolderPickerIfNeeded()
+    }
+}
 
-        DispatchQueue.main.async {
-            guard self.isPresented, !coordinator.isPresenting else { return }
-            guard host.viewIfLoaded?.window != nil else {
-                coordinator.record("未呈现 Picker · Presenter 尚未进入窗口")
+@MainActor
+private final class FolderPickerHostController: UIViewController, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
+    let identifier = UUID().uuidString
+
+    private var setPresented: ((Bool) -> Void)?
+    private var onEvent: ((PickerEvent) -> Void)?
+    private var retainedPicker: UIDocumentPickerViewController?
+    private var isPresentingPicker = false
+    private var receivedDelegateCallback = false
+
+    func update(isPresented: Binding<Bool>, onEvent: @escaping (PickerEvent) -> Void) {
+        setPresented = { isPresented.wrappedValue = $0 }
+        self.onEvent = onEvent
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        record("UIKit Host 已进入窗口 · Host=\(identifier) · window=\(view.window != nil)")
+    }
+
+    func presentFolderPickerIfNeeded() {
+        guard !isPresentingPicker, retainedPicker == nil else { return }
+        isPresentingPicker = true
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            guard viewIfLoaded?.window != nil else {
+                isPresentingPicker = false
+                record("未呈现 Picker · Host 尚未进入窗口 · Host=\(identifier)")
                 return
             }
 
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
             picker.allowsMultipleSelection = false
-            picker.delegate = coordinator
-            coordinator.retain(picker)
-            let delegateIsCoordinator = picker.delegate === coordinator
-            coordinator.record(
-                "准备呈现文件夹 Picker · type=folder · asCopy=false · delegate=coordinator(\(delegateIsCoordinator)) · Coordinator=\(coordinator.identifier)"
-            )
-            coordinator.isPresenting = true
-            host.present(picker, animated: true) {
-                picker.presentationController?.delegate = coordinator
-                coordinator.record("Picker 已呈现 · delegate=\(picker.delegate === coordinator)")
-            }
-        }
-    }
-
-    static func dismantleUIViewController(_ uiViewController: UIViewController, coordinator: Coordinator) {
-        coordinator.record("稳定 Presenter host 销毁 · Coordinator=\(coordinator.identifier)")
-    }
-
-    @MainActor
-    final class Coordinator: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
-        let identifier = UUID().uuidString
-        private var isPresented: Binding<Bool>?
-        private var onEvent: ((PickerEvent) -> Void)?
-        private var retainedPicker: UIDocumentPickerViewController?
-        var isPresenting = false
-        private var receivedDelegateCallback = false
-
-        func update(isPresented: Binding<Bool>, onEvent: @escaping (PickerEvent) -> Void) {
-            self.isPresented = isPresented
-            self.onEvent = onEvent
-        }
-
-        func retain(_ picker: UIDocumentPickerViewController) {
+            picker.delegate = self
             retainedPicker = picker
-            record("Coordinator 持有 Picker 强引用")
-        }
+            receivedDelegateCallback = false
 
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            receivedDelegateCallback = true
-            record("Delegate didPickDocumentsAt 执行 · URL 数量=\(urls.count)")
-            guard let url = urls.first else {
-                send(PickerEvent(message: "回调执行，但没有返回 URL", selectedPath: nil))
-                finishPicker()
-                return
-            }
+            record(
+                "创建目录 Picker · type=folder · asCopy=false · allowsMultipleSelection=false · Host=\(identifier) · Picker=\(ObjectIdentifier(picker)) · delegateIsHost=\(picker.delegate === self)"
+            )
 
-            record("返回 URL · \(url.absoluteString) · path=\(url.path)")
-            verifyAccessAndBookmark(for: url)
-            finishPicker()
-        }
-
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            receivedDelegateCallback = true
-            record("Delegate documentPickerWasCancelled 执行")
-            send(PickerEvent(message: "用户取消选择", selectedPath: nil))
-            finishPicker()
-        }
-
-        func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-            record(receivedDelegateCallback
-                ? "Picker 已关闭 · Delegate 回调此前已执行"
-                : "Picker 已关闭 · 没有收到 Delegate 回调")
-            finishPicker()
-        }
-
-        private func finishPicker() {
-            isPresenting = false
-            retainedPicker = nil
-            isPresented?.wrappedValue = false
-        }
-
-        private func send(_ event: PickerEvent) {
-            onEvent?(event)
-        }
-
-        private func verifyAccessAndBookmark(for url: URL) {
-            let hasAccess = url.startAccessingSecurityScopedResource()
-            record("startAccessingSecurityScopedResource · \(hasAccess ? "成功" : "失败")")
-            guard hasAccess else {
-                send(PickerEvent(message: "回调已返回 URL，但目录授权未启动", selectedPath: url.path))
-                return
-            }
-            defer { url.stopAccessingSecurityScopedResource() }
-
-            do {
-                let values = try url.resourceValues(forKeys: [.isDirectoryKey, .nameKey])
-                record("目录读取成功 · isDirectory=\(values.isDirectory ?? false) · name=\(values.name ?? "未知")")
-                guard values.isDirectory == true else {
-                    send(PickerEvent(message: "回调返回的 URL 不是目录", selectedPath: url.path))
-                    return
-                }
-
-                let bookmark = try url.bookmarkData(
-                    options: .minimalBookmark,
-                    includingResourceValuesForKeys: nil,
-                    relativeTo: nil
+            present(picker, animated: true) { [weak self, weak picker] in
+                guard let self, let picker else { return }
+                picker.presentationController?.delegate = self
+                record(
+                    "Picker 呈现完成 · Host=\(identifier) · Picker=\(ObjectIdentifier(picker)) · pickerDelegateIsHost=\(picker.delegate === self) · presentationDelegateIsHost=\(picker.presentationController?.delegate === self)"
                 )
-                UserDefaults.standard.set(bookmark, forKey: "folderPickerProbe.bookmark")
-                guard let persistedBookmark = UserDefaults.standard.data(forKey: "folderPickerProbe.bookmark") else {
-                    record("Bookmark 创建了，但从 UserDefaults 读回失败")
-                    send(PickerEvent(message: "URL 已返回，Bookmark 保存失败", selectedPath: url.path))
-                    return
-                }
-                record("Bookmark 已保存并读回 · 字节数=\(persistedBookmark.count)")
-
-                var isStale = false
-                let resolvedURL = try URL(
-                    resolvingBookmarkData: persistedBookmark,
-                    options: .withoutUI,
-                    relativeTo: nil,
-                    bookmarkDataIsStale: &isStale
-                )
-                record("Bookmark 解析 · stale=\(isStale) · path=\(resolvedURL.path)")
-                let resolvedAccess = resolvedURL.startAccessingSecurityScopedResource()
-                record("解析后的 Bookmark 授权 · \(resolvedAccess ? "成功" : "失败")")
-                if resolvedAccess { resolvedURL.stopAccessingSecurityScopedResource() }
-
-                let success = !isStale && resolvedAccess
-                send(PickerEvent(
-                    message: success ? "目录回调、授权和 Bookmark 验证成功" : "目录 URL 已返回，但 Bookmark 验证未通过",
-                    selectedPath: resolvedURL.path
-                ))
-            } catch {
-                record("目录访问或 Bookmark 验证失败 · \(error.localizedDescription)")
-                send(PickerEvent(message: "目录 URL 已返回，但授权或 Bookmark 失败", selectedPath: url.path))
             }
         }
+    }
 
-        func record(_ message: String) {
-            send(PickerEvent(message: "[Coordinator \(identifier)] \(message)", selectedPath: nil))
-        }
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        receivedDelegateCallback = true
+        record("【成功回调】didPickDocumentsAt · Host=\(identifier) · Picker=\(ObjectIdentifier(controller)) · delegateIsHost=\(controller.delegate === self)")
+        record("URL数量：\(urls.count)")
+        record("URL：\(urls.first?.absoluteString ?? "nil")")
 
-        deinit {
-            print("[FolderPickerProbe] Coordinator 释放 · \(identifier)")
-        }
+        let selectedURL = urls.first
+        send(PickerEvent(message: "【成功回调】已收到 \(urls.count) 个 URL", selectedURL: selectedURL))
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        receivedDelegateCallback = true
+        record("【用户取消选择】documentPickerWasCancelled · Host=\(identifier) · Picker=\(ObjectIdentifier(controller)) · delegateIsHost=\(controller.delegate === self)")
+        send(PickerEvent(message: "【用户取消选择】", selectedURL: nil))
+    }
+
+    func presentationControllerWillDismiss(_ presentationController: UIPresentationController) {
+        recordDismissalState("presentationControllerWillDismiss", presentationController)
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        recordDismissalState("presentationControllerDidDismiss", presentationController)
+        record(receivedDelegateCallback
+            ? "Picker 已关闭 · 关闭前 Delegate 回调已执行 · Host=\(identifier)"
+            : "Picker 已关闭 · 关闭前未收到 Delegate 回调 · Host=\(identifier)")
+        retainedPicker = nil
+        isPresentingPicker = false
+        setPresented?(false)
+    }
+
+    func presentationControllerDidAttemptToDismiss(_ presentationController: UIPresentationController) {
+        recordDismissalState("presentationControllerDidAttemptToDismiss", presentationController)
+    }
+
+    func presentationControllerShouldDismiss(_ presentationController: UIPresentationController) -> Bool {
+        recordDismissalState("presentationControllerShouldDismiss -> true", presentationController)
+        return true
+    }
+
+    private func recordDismissalState(_ event: String, _ presentationController: UIPresentationController) {
+        let picker = retainedPicker
+        record(
+            "\(event) · Host=\(identifier) · Picker=\(picker.map { String(describing: ObjectIdentifier($0)) } ?? "nil") · pickerDelegateIsHost=\(picker?.delegate === self) · presentationDelegateIsHost=\(presentationController.delegate === self) · didReceiveDelegateCallback=\(receivedDelegateCallback)"
+        )
+    }
+
+    func record(_ message: String) {
+        send(PickerEvent(message: "[UIKit Host \(identifier)] \(message)", selectedURL: nil))
+    }
+
+    private func send(_ event: PickerEvent) {
+        onEvent?(event)
     }
 }
