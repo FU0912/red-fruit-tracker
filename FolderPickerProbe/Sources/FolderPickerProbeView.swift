@@ -1,7 +1,6 @@
 import Combine
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 @MainActor
 private final class ProbeLog: ObservableObject {
@@ -20,42 +19,28 @@ private final class ProbeLog: ObservableObject {
 struct FolderPickerProbeView: View {
     @StateObject private var log = ProbeLog()
     @State private var isShowingPicker = false
-    @State private var selectionMode: FolderPickerSelectionMode = .modern
-    @State private var selectedPath = "尚未收到文件夹 URL"
+    @State private var selectedPath = "尚未收到文件 URL"
 
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 16) {
-                Text("同一个 UIKit Host 分别测试两种目录打开 API。进入 iCloud Drive/BackupTest，点右上角「打开」，等待 10 秒后再关闭。")
+                Text("临时测试普通文件选择回调。进入 iCloud Drive，选择一个普通文件，点右上角「打开」，等待 10 秒。")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
 
                 Button {
-                    selectionMode = .modern
-                    log.record("开始现代 API 对照 · forOpeningContentTypes [.folder], asCopy=false")
+                    log.record("开始普通文件对照 · forOpeningContentTypes [.item], asCopy=false")
                     isShowingPicker = true
                 } label: {
-                    Label("测试现代文件夹 API", systemImage: "folder")
+                    Label("选择普通文件", systemImage: "doc")
                         .frame(maxWidth: .infinity, minHeight: 48)
                 }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("probe-open-folder-picker")
                 .disabled(isShowingPicker)
 
-                Button {
-                    selectionMode = .legacy
-                    log.record("开始旧式 API 对照 · documentTypes public.folder, mode=open")
-                    isShowingPicker = true
-                } label: {
-                    Label("测试旧式 .open API", systemImage: "folder.badge.questionmark")
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("probe-open-folder-picker-legacy")
-                .disabled(isShowingPicker)
-
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("系统返回的目录 URL")
+                    Text("系统返回的文件 URL")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Text(selectedPath)
@@ -89,10 +74,10 @@ struct FolderPickerProbeView: View {
                 .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
             }
             .padding(16)
-            .navigationTitle("文件夹回调探针")
+            .navigationTitle("普通文件回调探针")
         }
         .background {
-            FolderPickerProbePresenter(isPresented: $isShowingPicker, selectionMode: $selectionMode) { event in
+            FolderPickerProbePresenter(isPresented: $isShowingPicker) { event in
                 log.record(event.message)
                 if let selectedURL = event.selectedURL {
                     selectedPath = selectedURL.absoluteString
@@ -111,35 +96,22 @@ private struct PickerEvent {
     let selectedURL: URL?
 }
 
-private enum FolderPickerSelectionMode {
-    case modern
-    case legacy
-
-    var label: String {
-        switch self {
-        case .modern: "现代 .folder API"
-        case .legacy: "旧式 public.folder/.open API"
-        }
-    }
-}
-
 private struct FolderPickerProbePresenter: UIViewControllerRepresentable {
     @Binding var isPresented: Bool
-    @Binding var selectionMode: FolderPickerSelectionMode
     let onEvent: (PickerEvent) -> Void
 
     func makeUIViewController(context: Context) -> FolderPickerHostController {
         let host = FolderPickerHostController()
         host.view.backgroundColor = .clear
-        host.update(isPresented: $isPresented, selectionMode: $selectionMode, onEvent: onEvent)
+        host.update(isPresented: $isPresented, onEvent: onEvent)
         host.record("长期存活的 UIKit Host 创建 · Host=\(host.identifier)")
         return host
     }
 
     func updateUIViewController(_ host: FolderPickerHostController, context: Context) {
-        host.update(isPresented: $isPresented, selectionMode: $selectionMode, onEvent: onEvent)
+        host.update(isPresented: $isPresented, onEvent: onEvent)
         guard isPresented else { return }
-        host.presentFolderPickerIfNeeded(selectionMode: selectionMode)
+        host.presentFilePickerIfNeeded()
     }
 }
 
@@ -155,7 +127,6 @@ private final class FolderPickerHostController: UIViewController, UIDocumentPick
 
     func update(
         isPresented: Binding<Bool>,
-        selectionMode: Binding<FolderPickerSelectionMode>,
         onEvent: @escaping (PickerEvent) -> Void
     ) {
         setPresented = { isPresented.wrappedValue = $0 }
@@ -167,7 +138,7 @@ private final class FolderPickerHostController: UIViewController, UIDocumentPick
         record("UIKit Host 已进入窗口 · Host=\(identifier) · window=\(view.window != nil)")
     }
 
-    func presentFolderPickerIfNeeded(selectionMode: FolderPickerSelectionMode) {
+    func presentFilePickerIfNeeded() {
         guard !isPresentingPicker, retainedPicker == nil else { return }
         isPresentingPicker = true
 
@@ -179,20 +150,14 @@ private final class FolderPickerHostController: UIViewController, UIDocumentPick
                 return
             }
 
-            let picker: UIDocumentPickerViewController
-            switch selectionMode {
-            case .modern:
-                picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
-            case .legacy:
-                picker = UIDocumentPickerViewController(documentTypes: [UTType.folder.identifier], in: .open)
-            }
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false)
             picker.allowsMultipleSelection = false
             picker.delegate = self
             retainedPicker = picker
             receivedDelegateCallback = false
 
             record(
-                "创建目录 Picker · API=\(selectionMode.label) · documentPickerMode=\(picker.documentPickerMode == .open ? "open" : "other") · allowsMultipleSelection=false · Host=\(identifier) · Picker=\(ObjectIdentifier(picker)) · delegateIsHost=\(picker.delegate === self)"
+                "创建普通文件 Picker · type=item · asCopy=false · documentPickerMode=\(picker.documentPickerMode == .open ? "open" : "other") · allowsMultipleSelection=false · Host=\(identifier) · Picker=\(ObjectIdentifier(picker)) · delegateIsHost=\(picker.delegate === self)"
             )
 
             present(picker, animated: true) { [weak self, weak picker] in
