@@ -29,6 +29,7 @@ permissions:
 
 jobs:
   simulator:
+    if: ${{ !startsWith(github.ref, 'refs/heads/codex/folder-picker-probe-') }}
     runs-on: macos-15-intel
 
     steps:
@@ -218,3 +219,71 @@ jobs:
             xcodebuild-device.log
             TestResults.xcresult
             artifacts
+
+  folder-picker-probe:
+    if: ${{ startsWith(github.ref, 'refs/heads/codex/folder-picker-probe-') }}
+    runs-on: macos-15-intel
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Select Xcode with the iOS 26 SDK
+        run: |
+          xcode_path="$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' -type d | sort | tail -n 1)"
+          test -n "$xcode_path"
+          echo "DEVELOPER_DIR=$xcode_path/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$xcode_path/Contents/Developer" xcodebuild -version
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - name: Generate isolated probe project
+        working-directory: FolderPickerProbe
+        run: xcodegen generate --spec project.yml
+
+      - name: Build standalone folder picker probe
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project FolderPickerProbe/FolderPickerProbe.xcodeproj \
+            -scheme FolderPickerProbe \
+            -destination 'generic/platform=iOS' \
+            -sdk iphoneos \
+            -configuration Debug \
+            -archivePath build/FolderPickerProbe.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            | tee folder-picker-probe-build.log
+
+      - name: Package unsigned folder picker probe IPA
+        run: |
+          set -euo pipefail
+          app_path="build/FolderPickerProbe.xcarchive/Products/Applications/FolderPickerProbe.app"
+          test -d "$app_path"
+          mkdir -p build/FolderPickerProbe-ipa/Payload artifacts
+          cp -R "$app_path" build/FolderPickerProbe-ipa/Payload/
+          (cd build/FolderPickerProbe-ipa && zip -qry "$GITHUB_WORKSPACE/artifacts/FolderPickerProbe.ipa" Payload)
+          plutil -lint "$app_path/Info.plist"
+
+      - name: Publish standalone probe IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="folder-picker-probe-${GITHUB_RUN_NUMBER}"
+          gh release create "$tag" \
+            --target "$GITHUB_SHA" \
+            --title "Folder picker callback probe ${GITHUB_RUN_NUMBER}" \
+            --notes "Standalone iOS folder-picker probe. It does not change or contain the production backup flow. The app reports the folder callback, returned URL, security-scoped access, bookmark persistence, and bookmark resolution." \
+            --prerelease
+          gh release upload "$tag" artifacts/FolderPickerProbe.ipa
+
+      - name: Upload probe build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: folder-picker-probe-build-log
+          path: folder-picker-probe-build.log
