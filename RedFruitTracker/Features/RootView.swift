@@ -22,7 +22,7 @@ struct RootView: View {
     @State private var fileBackupFeedback: String?
     @State private var isCreatingBackup = false
     @State private var isImportingBackup = false
-    @State private var backupSettings: BackupDestination?
+    @State private var manualExport: BackupDestination.ManualExport?
     @State private var backupSuccessMessage: String?
     @State private var backupSuccessTask: Task<Void, Never>?
     @State private var clipboardFeedback: String?
@@ -44,8 +44,7 @@ struct RootView: View {
                 onAdd: { isShowingAdd = true },
                 onImportFromClipboard: importClipboardShare,
                 onExportBackup: exportBackup,
-                onImportBackup: { isImportingBackup = true },
-                onBackupSettings: { backupSettings = $0 }
+                onImportBackup: { isImportingBackup = true }
             )
             .tabItem {
                 Label("书架", systemImage: "books.vertical.fill")
@@ -139,8 +138,11 @@ struct RootView: View {
                 }
             }
         }
-        .sheet(item: $backupSettings) { destination in
-            BackupSettingsView(destination: destination)
+        .sheet(item: $manualExport) { export in
+            BackupDocumentPicker(exportURL: export.url) { result in
+                finishManualExport(export, result: result)
+            }
+            .interactiveDismissDisabled()
         }
         .alert("文件备份与恢复", isPresented: Binding(
             get: { fileBackupFeedback != nil },
@@ -168,24 +170,32 @@ struct RootView: View {
 
     @MainActor
     private func exportBackup() {
-        guard !isCreatingBackup else { return }
-        guard BackupDestination.manual.isConfigured else {
-            backupSettings = .manual
-            return
-        }
+        guard !isCreatingBackup, manualExport == nil else { return }
         isCreatingBackup = true
         Task { @MainActor in
             defer { isCreatingBackup = false }
             do {
                 let archive = try LibraryBackupArchive.export(from: modelContext)
-                try await Task.detached(priority: .userInitiated) {
-                    try BackupDestination.manual.write(archive)
+                manualExport = try await Task.detached(priority: .userInitiated) {
+                    try BackupDestination.prepareManualExport(archive)
                 }.value
-                lastFileBackupTimestamp = archive.exportedAt.timeIntervalSince1970
-                showBackupSuccessToast("备份成功")
             } catch {
                 fileBackupFeedback = "导出失败。\(error.localizedDescription)"
             }
+        }
+    }
+
+    @MainActor
+    private func finishManualExport(_ export: BackupDestination.ManualExport, result: Result<URL, Error>) {
+        manualExport = nil
+        export.discard()
+        switch result {
+        case .success:
+            lastFileBackupTimestamp = export.date.timeIntervalSince1970
+            showBackupSuccessToast("备份成功")
+        case .failure(let error):
+            guard (error as? CocoaError)?.code != .userCancelled else { return }
+            fileBackupFeedback = "导出失败。\(error.localizedDescription)"
         }
     }
 
@@ -385,160 +395,6 @@ struct RootView: View {
     }
 }
 
-private struct BackupSettingsView: View {
-    @Environment(\.dismiss) private var dismiss
-    let destination: BackupDestination
-    @State private var isChoosingFolder = false
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("当前备份路径") {
-                    Text(destination.locationName ?? "尚未设置")
-                }
-                Button(destination.isConfigured ? "更换备份路径" : "选择备份路径") {
-                    isChoosingFolder = true
-                }
-                .accessibilityIdentifier("backup-choose-location")
-            }
-            .navigationTitle(destination.title)
-            .navigationBarTitleDisplayMode(.inline)
-            .navigationDestination(isPresented: $isChoosingFolder) {
-                BackupFolderSelectionView(destination: destination) { selection in
-                    destination.saveFolder(selection)
-                    if destination == .automatic {
-                        AutomaticFileBackupService.scheduleNextRun()
-                    }
-                    dismiss()
-                }
-            }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                }
-            }
-        }
-    }
-}
-
-private struct BackupFolderSelectionView: View {
-    let onSave: (BackupDestination.FolderSelection) -> Void
-    @State private var folder: BackupDestination.FolderSelection?
-    @State private var folderNames: [String] = []
-    @State private var verifiedFolder: BackupDestination.FolderSelection?
-    @State private var authorization: BackupFolderAuthorization?
-    @State private var authorizationTask: Task<Void, Never>?
-    @State private var errorMessage: String?
-
-    init(
-        destination: BackupDestination,
-        onSave: @escaping (BackupDestination.FolderSelection) -> Void
-    ) {
-        self.onSave = onSave
-        _folder = State(initialValue: destination.savedFolder ?? BackupDestination.allCases.compactMap(\.savedFolder).first)
-    }
-
-    var body: some View {
-        List {
-            if let folder {
-                Section(folder.name) {
-                    if let parent = folder.parent {
-                        Button {
-                            select(parent)
-                        } label: {
-                            Label("上一级", systemImage: "arrow.up")
-                        }
-                    }
-                    ForEach(folderNames, id: \.self) { name in
-                        Button {
-                            select(folder.child(named: name))
-                        } label: {
-                            Label(name, systemImage: "folder")
-                        }
-                    }
-                    if verifiedFolder == folder, folderNames.isEmpty {
-                        Text("没有子文件夹，可直接点「完成」。")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-
-            Button(folder == nil ? "选取起始文件夹" : "选取其他文件夹", action: requestAuthorization)
-                .disabled(authorization != nil || authorizationTask != nil)
-            if let errorMessage {
-                Text(errorMessage)
-                    .foregroundStyle(.red)
-            } else if authorizationTask != nil || (folder != nil && verifiedFolder != folder) {
-                ProgressView("正在读取文件夹")
-            }
-        }
-        .navigationTitle("备份文件夹")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("完成") {
-                    if let verifiedFolder { onSave(verifiedFolder) }
-                }
-                .disabled(verifiedFolder == nil || verifiedFolder != folder || authorizationTask != nil)
-            }
-        }
-        .task(id: folder) {
-            guard let folder else { return }
-            do {
-                let names = try await Task.detached(priority: .userInitiated) {
-                    try folder.subfolders()
-                }.value
-                guard !Task.isCancelled else { return }
-                folderNames = names
-                verifiedFolder = folder
-            } catch {
-                guard !Task.isCancelled else { return }
-                errorMessage = error.localizedDescription
-            }
-        }
-        .onDisappear {
-            authorizationTask?.cancel()
-            authorizationTask = nil
-        }
-    }
-
-    private func select(_ folder: BackupDestination.FolderSelection) {
-        errorMessage = nil
-        verifiedFolder = nil
-        folderNames = []
-        self.folder = folder
-    }
-
-    private func requestAuthorization() {
-        errorMessage = nil
-        let delegate = BackupFolderAuthorization { url in
-            authorization = nil
-            guard let url else { return }
-            let holdsAccess = url.startAccessingSecurityScopedResource()
-            authorizationTask = Task { @MainActor in
-                defer { if !Task.isCancelled { authorizationTask = nil } }
-                do {
-                    let selected = try await Task.detached(priority: .userInitiated) {
-                        defer { if holdsAccess { url.stopAccessingSecurityScopedResource() } }
-                        return try BackupDestination.FolderSelection(folder: url, holdsAccess: holdsAccess)
-                    }.value
-                    guard !Task.isCancelled else { return }
-                    if selected == folder { return }
-                    select(selected)
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    errorMessage = error.localizedDescription
-                }
-            }
-        }
-        authorization = delegate
-        if !delegate.present() {
-            authorization = nil
-            errorMessage = "文件夹选择器启动失败，请重试。"
-        }
-    }
-}
-
 private struct LibraryView: View {
     @Environment(\.modelContext) private var modelContext
     @Binding var requestedSeriesID: String?
@@ -560,7 +416,6 @@ private struct LibraryView: View {
     let onImportFromClipboard: () -> Void
     let onExportBackup: () -> Void
     let onImportBackup: () -> Void
-    let onBackupSettings: (BackupDestination) -> Void
 
     @AppStorage("redFruitTracker.officialRatingTrendCleaned") private var didClearLegacyRatingTrend = false
     @State private var searchText = ""
@@ -600,8 +455,7 @@ private struct LibraryView: View {
                             onCancel: cancelRefresh,
                             onRefreshAll: refreshAllMetadata,
                             onExportBackup: onExportBackup,
-                            onImportBackup: onImportBackup,
-                            onBackupSettings: onBackupSettings
+                            onImportBackup: onImportBackup
                         )
                         LibraryEmptyState(
                             isSearching: isSearching,
@@ -619,8 +473,7 @@ private struct LibraryView: View {
                             onCancel: cancelRefresh,
                             onRefreshAll: refreshAllMetadata,
                             onExportBackup: onExportBackup,
-                            onImportBackup: onImportBackup,
-                            onBackupSettings: onBackupSettings
+                            onImportBackup: onImportBackup
                         )
                             .listRowInsets(EdgeInsets())
                             .listRowSeparator(.hidden)
@@ -912,7 +765,6 @@ private struct LibraryHeader: View {
     let onRefreshAll: () -> Void
     let onExportBackup: () -> Void
     let onImportBackup: () -> Void
-    let onBackupSettings: (BackupDestination) -> Void
     @FocusState private var isSearchFocused: Bool
 
     private var lastBackupText: String {
@@ -931,39 +783,24 @@ private struct LibraryHeader: View {
                     .accessibilityIdentifier("library-header-title")
                 Spacer()
                 Menu {
-                    Button {
-                        onBackupSettings(.automatic)
-                    } label: {
-                        Label {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("自动备份设置")
-                                Text(automaticBackupStatus)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                    Section {
+                        Button(action: onExportBackup) {
+                            Label {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("导出备份到文件")
+                                    Text(lastBackupText)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } icon: {
+                                Image(systemName: "square.and.arrow.up")
                             }
-                        } icon: {
-                            Image(systemName: "icloud.and.arrow.up")
                         }
-                    }
-                    Button(action: onExportBackup) {
-                        Label {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("导出备份到文件")
-                                Text(lastBackupText)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        } icon: {
-                            Image(systemName: "square.and.arrow.up")
+                        Button(action: onImportBackup) {
+                            Label("从文件恢复", systemImage: "square.and.arrow.down")
                         }
-                    }
-                    Button {
-                        onBackupSettings(.manual)
-                    } label: {
-                        Label("手动备份设置", systemImage: "gearshape")
-                    }
-                    Button(action: onImportBackup) {
-                        Label("从文件恢复", systemImage: "square.and.arrow.down")
+                    } header: {
+                        Text(BackupDestination.automatic.isConfigured ? automaticBackupStatus : "自动备份未配置")
                     }
                 } label: {
                     Image(systemName: "externaldrive")

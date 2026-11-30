@@ -922,11 +922,7 @@ private struct RelatedScreenshotSection: View {
     @State private var isShowingViewer = false
     @State private var viewerIndex = 0
     @State private var notice: String?
-    @State private var dragToken = UUID().uuidString
-    @State private var draggedIndex: Int?
-    @State private var draggedArchive: Data?
-
-    private let thumbnailWidth: CGFloat = 132
+    @State private var isImporting = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -952,8 +948,10 @@ private struct RelatedScreenshotSection: View {
         } message: {
             Text(notice ?? "")
         }
-        .onChange(of: pickerItems) { _, _ in
-            Task { await importScreenshot() }
+        .onChange(of: pickerItems) { _, items in
+            guard !items.isEmpty, !isImporting else { return }
+            isImporting = true
+            Task { await importScreenshots(items) }
         }
     }
 
@@ -967,6 +965,7 @@ private struct RelatedScreenshotSection: View {
                 PhotosPicker(
                     selection: $pickerItems,
                     maxSelectionCount: RelatedScreenshotImage.maximumCount,
+                    selectionBehavior: .ordered,
                     matching: .any(of: [.images, .livePhotos]),
                     preferredItemEncoding: .current
                 ) {
@@ -974,6 +973,7 @@ private struct RelatedScreenshotSection: View {
                         .font(.subheadline.weight(.medium))
                 }
                 .foregroundStyle(DetailTheme.accent)
+                .disabled(isImporting)
                 .accessibilityIdentifier("related-screenshot-picker")
             }
         }
@@ -982,46 +982,20 @@ private struct RelatedScreenshotSection: View {
     @ViewBuilder
     private var content: some View {
         if !screenshotData.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 12) {
-                    ForEach(Array(screenshotData.enumerated()), id: \.offset) { index, data in
-                        if let image = RelatedScreenshotImage.image(from: data) {
-                            Button {
-                                viewerIndex = index
-                                isShowingViewer = true
-                            } label: {
-                                Image(uiImage: image)
-                                    .resizable()
-                                    .scaledToFit()
-                                    .frame(width: thumbnailWidth)
-                                    .frame(maxHeight: 184)
-                                    .background(DetailTheme.cell, in: RoundedRectangle(cornerRadius: 12))
-                                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                                    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.16)) }
-                            }
-                            .buttonStyle(.plain)
-                            .onDrag {
-                                draggedIndex = index
-                                draggedArchive = series.relatedScreenshotData
-                                return NSItemProvider(object: dragToken as NSString)
-                            }
-                            .dropDestination(for: String.self) { items, location in
-                                guard items == [dragToken], let draggedIndex,
-                                      draggedArchive == series.relatedScreenshotData else { return false }
-                                let destination = index + (location.x >= thumbnailWidth / 2 ? 1 : 0)
-                                return moveScreenshot(from: draggedIndex, to: destination)
-                            }
-                            .accessibilityLabel("展开相关截图 \(index + 1)")
-                            .accessibilityIdentifier("related-screenshot-preview-\(index)")
-                        }
-                    }
-                }
-                .padding(.vertical, 2)
-            }
+            RelatedScreenshotStrip(
+                images: screenshotData,
+                onSelect: { index in
+                    viewerIndex = index
+                    isShowingViewer = true
+                },
+                onMove: moveScreenshot
+            )
+            .frame(height: RelatedScreenshotStrip.thumbnailSize.height)
         } else {
             PhotosPicker(
                 selection: $pickerItems,
                 maxSelectionCount: RelatedScreenshotImage.maximumCount,
+                selectionBehavior: .ordered,
                 matching: .any(of: [.images, .livePhotos]),
                 preferredItemEncoding: .current
             ) {
@@ -1036,6 +1010,7 @@ private struct RelatedScreenshotSection: View {
                 .background(DetailTheme.cell, in: RoundedRectangle(cornerRadius: 12))
             }
             .buttonStyle(.plain)
+            .disabled(isImporting)
             .accessibilityIdentifier("related-screenshot-picker")
         }
     }
@@ -1051,17 +1026,19 @@ private struct RelatedScreenshotSection: View {
         )
     }
 
-    private func importScreenshot() async {
-        guard !pickerItems.isEmpty else { return }
+    private func importScreenshots(_ items: [PhotosPickerItem]) async {
+        defer {
+            pickerItems = []
+            isImporting = false
+        }
         do {
             let availableSlots = RelatedScreenshotImage.maximumCount - screenshotData.count
             guard availableSlots > 0 else {
-                pickerItems = []
                 notice = "相关截图已达上限。"
                 return
             }
             var addedImages: [Data] = []
-            for item in pickerItems.prefix(RelatedScreenshotImage.maximumCount) {
+            for item in items {
                 guard let data = try await item.loadTransferable(type: Data.self),
                       let normalizedData = await RelatedScreenshotImage.normalizedData(from: data) else {
                     continue
@@ -1071,38 +1048,39 @@ private struct RelatedScreenshotSection: View {
             }
             guard !addedImages.isEmpty else { throw RelatedScreenshotImageError.invalidImage }
             let images = Array((screenshotData + addedImages).prefix(RelatedScreenshotImage.maximumCount))
-            series.relatedScreenshotData = RelatedScreenshotImage.archivedData(from: images)
-            try modelContext.saveAndNotifyCloudBackup()
-            self.pickerItems = []
+            try saveScreenshotOrder(images)
         } catch {
             notice = error.localizedDescription
         }
     }
 
-    private func moveScreenshot(from index: Int, to destination: Int) -> Bool {
-        draggedIndex = nil
-        draggedArchive = nil
+    private func moveScreenshot(from index: Int, to destination: Int, expectedOrder: [Data]) -> Bool {
         var images = screenshotData
-        guard images.indices.contains(index), (0...images.count).contains(destination) else { return false }
-        let insertionIndex = destination > index ? destination - 1 : destination
-        guard insertionIndex != index else { return true }
-
+        guard images == expectedOrder,
+              images.indices.contains(index), images.indices.contains(destination) else { return false }
+        guard index != destination else { return true }
         let image = images.remove(at: index)
-        images.insert(image, at: insertionIndex)
-
-        let previousArchive = series.relatedScreenshotData
-        guard let archive = RelatedScreenshotImage.archivedData(from: images) else {
-            notice = "截图顺序保存失败。"
+        images.insert(image, at: destination)
+        do {
+            try saveScreenshotOrder(images)
+            return true
+        } catch {
+            notice = error.localizedDescription
             return false
         }
+    }
+
+    private func saveScreenshotOrder(_ images: [Data]) throws {
+        guard let archive = RelatedScreenshotImage.archivedData(from: images) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let previousArchive = series.relatedScreenshotData
         series.relatedScreenshotData = archive
         do {
             try modelContext.saveAndNotifyCloudBackup()
-            return true
         } catch {
             series.relatedScreenshotData = previousArchive
-            notice = error.localizedDescription
-            return false
+            throw error
         }
     }
 
@@ -1124,6 +1102,160 @@ private struct RelatedScreenshotSection: View {
             } catch {
                 await MainActor.run { notice = error.localizedDescription }
             }
+        }
+    }
+}
+
+private struct RelatedScreenshotStrip: UIViewRepresentable {
+    static let thumbnailSize = CGSize(width: 132, height: 184)
+
+    let images: [Data]
+    let onSelect: (Int) -> Void
+    let onMove: (Int, Int, [Data]) -> Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> UICollectionView {
+        let layout = UICollectionViewFlowLayout()
+        layout.scrollDirection = .horizontal
+        layout.itemSize = Self.thumbnailSize
+        layout.minimumLineSpacing = 12
+
+        let collection = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        collection.backgroundColor = .clear
+        collection.contentInsetAdjustmentBehavior = .never
+        collection.showsHorizontalScrollIndicator = false
+        collection.register(ThumbnailCell.self, forCellWithReuseIdentifier: ThumbnailCell.reuseIdentifier)
+        collection.dataSource = context.coordinator
+        collection.delegate = context.coordinator
+        collection.addGestureRecognizer(UILongPressGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.reorder(_:))
+        ))
+        return collection
+    }
+
+    func updateUIView(_ collection: UICollectionView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.parent = self
+        guard coordinator.images != images else { return }
+        if coordinator.isMoving {
+            collection.cancelInteractiveMovement()
+            coordinator.isMoving = false
+        }
+        coordinator.images = images
+        collection.reloadData()
+    }
+
+    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegate {
+        var parent: RelatedScreenshotStrip
+        var images: [Data]
+        var isMoving = false
+
+        init(parent: RelatedScreenshotStrip) {
+            self.parent = parent
+            images = parent.images
+        }
+
+        func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+            images.count
+        }
+
+        func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+            let cell = collectionView.dequeueReusableCell(
+                withReuseIdentifier: ThumbnailCell.reuseIdentifier, for: indexPath
+            ) as! ThumbnailCell
+            cell.configure(data: images[indexPath.item], index: indexPath.item)
+            return cell
+        }
+
+        func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+            collectionView.deselectItem(at: indexPath, animated: false)
+            guard !isMoving else { return }
+            parent.onSelect(indexPath.item)
+        }
+
+        func collectionView(_ collectionView: UICollectionView, canMoveItemAt indexPath: IndexPath) -> Bool {
+            images.count > 1
+        }
+
+        func collectionView(_ collectionView: UICollectionView, moveItemAt source: IndexPath, to destination: IndexPath) {
+            guard source != destination else { return }
+            let previousOrder = images
+            let image = images.remove(at: source.item)
+            images.insert(image, at: destination.item)
+            if !parent.onMove(source.item, destination.item, previousOrder) {
+                images = previousOrder
+                DispatchQueue.main.async { [weak collectionView] in collectionView?.reloadData() }
+                return
+            }
+            for indexPath in collectionView.indexPathsForVisibleItems {
+                let cell = collectionView.cellForItem(at: indexPath) as? ThumbnailCell
+                cell?.updateAccessibility(index: indexPath.item)
+            }
+        }
+
+        @objc func reorder(_ gesture: UILongPressGestureRecognizer) {
+            guard let collection = gesture.view as? UICollectionView else { return }
+            let location = gesture.location(in: collection)
+            switch gesture.state {
+            case .began:
+                guard let indexPath = collection.indexPathForItem(at: location) else { return }
+                isMoving = collection.beginInteractiveMovementForItem(at: indexPath)
+                if isMoving {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                }
+            case .changed where isMoving:
+                collection.updateInteractiveMovementTargetPosition(CGPoint(x: location.x, y: collection.bounds.midY))
+            case .ended where isMoving:
+                isMoving = false
+                collection.endInteractiveMovement()
+            case .cancelled, .failed:
+                guard isMoving else { return }
+                isMoving = false
+                collection.cancelInteractiveMovement()
+            default:
+                break
+            }
+        }
+    }
+
+    final class ThumbnailCell: UICollectionViewCell {
+        static let reuseIdentifier = "related-screenshot"
+        private let imageView = UIImageView()
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            imageView.contentMode = .scaleAspectFit
+            imageView.backgroundColor = UIColor(white: 1, alpha: 0.11)
+            imageView.clipsToBounds = true
+            imageView.layer.cornerRadius = 12
+            imageView.layer.borderWidth = 1 / UITraitCollection.current.displayScale
+            imageView.layer.borderColor = UIColor(white: 1, alpha: 0.16).cgColor
+            imageView.translatesAutoresizingMaskIntoConstraints = false
+            contentView.addSubview(imageView)
+            NSLayoutConstraint.activate([
+                imageView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+                imageView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+                imageView.topAnchor.constraint(equalTo: contentView.topAnchor),
+                imageView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
+            ])
+            isAccessibilityElement = true
+            accessibilityTraits = .button
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        func configure(data: Data, index: Int) {
+            imageView.image = RelatedScreenshotImage.image(from: data)
+            updateAccessibility(index: index)
+        }
+
+        func updateAccessibility(index: Int) {
+            accessibilityLabel = "展开相关截图 \(index + 1)"
+            accessibilityIdentifier = "related-screenshot-preview-\(index)"
         }
     }
 }
