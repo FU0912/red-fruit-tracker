@@ -1585,18 +1585,16 @@ private struct StatsView: View {
 
     private func tagDistributionOverview(summary: TagStatisticsSummary) -> some View {
         let leading = Array(summary.slices.prefix(5))
-        let proportions = leading.map(\.proportion)
-        let remaining = summary.slices.dropFirst(leading.count).reduce(0) { $0 + $1.proportion }
-        let peak = proportions.first ?? 1
+        let peak = summary.slices.first?.proportion ?? 1
 
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 14) {
-                TagDistributionDonut(workCount: summary.workCount, proportions: proportions, remaining: remaining)
+                TagDistributionDonut(workCount: summary.workCount, slices: summary.slices)
                 tagDistributionBars(leading, peak: peak)
                     .frame(minWidth: 116)
             }
             VStack(spacing: 12) {
-                TagDistributionDonut(workCount: summary.workCount, proportions: proportions, remaining: remaining)
+                TagDistributionDonut(workCount: summary.workCount, slices: summary.slices)
                 tagDistributionBars(leading, peak: peak)
             }
         }
@@ -1758,19 +1756,14 @@ private struct StatsView: View {
 
 private struct TagDistributionDonut: View {
     let workCount: Int
-    let proportions: [Double]
-    let remaining: Double
+    let slices: [TagStatisticsSlice]
 
     var body: some View {
         ZStack {
             Chart {
-                ForEach(proportions.indices, id: \.self) { index in
-                    sector(for: proportions[index])
+                ForEach(Array(slices.enumerated()), id: \.element.id) { index, slice in
+                    sector(for: slice.proportion)
                         .foregroundStyle(TagStatisticsBarRow.color(at: index))
-                }
-                if remaining > 0 {
-                    sector(for: remaining)
-                        .foregroundStyle(Color.secondary.opacity(0.18))
                 }
             }
             .chartLegend(.hidden)
@@ -1797,7 +1790,7 @@ private struct TagDistributionDonut: View {
             angle: .value("占比", proportion),
             innerRadius: .ratio(0.62),
             outerRadius: .ratio(0.96),
-            angularInset: 1.5
+            angularInset: 0
         )
     }
 }
@@ -2592,12 +2585,10 @@ struct AddSeriesView: View {
                         .disabled(completionStatus == SeriesCompletionStatus.completed.rawValue)
                     OptionalDatePickerRow(
                         date: $nextSeasonDate,
-                        identifier: "add-next-season-date-picker"
+                        identifier: "add-next-season-date-picker",
+                        dateUnknown: $nextSeasonDateUnknown
                     )
                     .disabled(completionStatus == SeriesCompletionStatus.completed.rawValue)
-                    Toggle("即将上线", isOn: $nextSeasonDateUnknown)
-                        .accessibilityIdentifier("add-next-season-date-unknown")
-                        .disabled(completionStatus == SeriesCompletionStatus.completed.rawValue)
 
                     Toggle("手动添加季", isOn: $includeFirstSeason)
                         .accessibilityIdentifier("manual-season-toggle")

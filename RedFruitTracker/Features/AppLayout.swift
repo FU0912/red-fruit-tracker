@@ -36,6 +36,7 @@ struct OptionalDatePickerRow: View {
     private let identifier: String
     private let usesDarkAppearance: Bool
     private let nextSeasonNumber: Int?
+    private let dateUnknown: Binding<Bool>?
 
     @State private var isShowingPicker = false
 
@@ -43,34 +44,50 @@ struct OptionalDatePickerRow: View {
         date: Binding<Date?>,
         identifier: String = "next-season-date-picker",
         usesDarkAppearance: Bool = false,
-        nextSeasonNumber: Int? = nil
+        nextSeasonNumber: Int? = nil,
+        dateUnknown: Binding<Bool>? = nil
     ) {
         _date = date
         self.identifier = identifier
         self.usesDarkAppearance = usesDarkAppearance
         self.nextSeasonNumber = nextSeasonNumber
+        self.dateUnknown = dateUnknown
     }
 
     var body: some View {
-        Button {
-            isShowingPicker = true
-        } label: {
-            HStack(spacing: 8) {
-                Text(nextSeasonNumber.map { "第\($0)季待上线" } ?? "下一季预约日期")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Spacer(minLength: 8)
-                Text(date.map(AppDateText.monthDay) ?? "选择日期")
-                    .foregroundStyle(valueColor)
-                Image(systemName: "calendar")
-                    .foregroundStyle(valueColor)
+        VStack(spacing: 2) {
+            Button {
+                isShowingPicker = true
+            } label: {
+                HStack(spacing: 8) {
+                    Text(nextSeasonNumber.map { "第\($0)季待上线" } ?? "下一季预约日期")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Spacer(minLength: 8)
+                    Text(dateUnknown?.wrappedValue == true
+                         ? "即将上线"
+                         : date.map(AppDateText.monthDay) ?? "选择日期")
+                        .foregroundStyle(valueColor)
+                    Image(systemName: "calendar")
+                        .foregroundStyle(valueColor)
+                }
+                .frame(minHeight: AppLayout.minimumControlHeight)
+                .contentShape(Rectangle())
             }
-            .frame(minHeight: AppLayout.minimumControlHeight)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .foregroundStyle(usesDarkAppearance ? Color.white : Color.primary)
+            .accessibilityIdentifier(identifier)
+            .accessibilityValue(dateUnknown?.wrappedValue == true
+                                ? "即将上线"
+                                : date.map(AppDateText.monthDay) ?? "未选择")
+
+            if let dateUnknown {
+                Toggle("即将上线", isOn: dateUnknown)
+                    .tint(usesDarkAppearance ? Color.blue : Color.accentColor)
+                    .frame(minHeight: 40)
+                    .accessibilityIdentifier("\(identifier)-unknown")
+                    .padding(.leading, 8)
+            }
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(usesDarkAppearance ? Color.white : Color.primary)
-        .accessibilityIdentifier(identifier)
-        .accessibilityValue(date.map(AppDateText.monthDay) ?? "未选择")
         .fullScreenCover(isPresented: $isShowingPicker) {
             ZStack {
                 Color.black.opacity(0.42)

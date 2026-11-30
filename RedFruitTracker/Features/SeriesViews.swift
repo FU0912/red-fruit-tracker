@@ -26,6 +26,7 @@ struct SeriesDetailView: View {
     @State private var pendingBrowserFallbackURL: URL?
     @State private var isShowingSeriesEdit = false
     @State private var isShowingRelatedSeriesAdd = false
+    @State private var selectedSeasonNumber: Int?
 
     init(series: SeriesRecord) {
         self.series = series
@@ -124,6 +125,11 @@ struct SeriesDetailView: View {
         }
         .task {
             ensurePersonalRecord()
+            if selectedSeasonNumber == nil {
+                let currentSeason = personalRecord?.currentSeasonNumber
+                selectedSeasonNumber = seasons.first(where: { $0.seasonNumber == currentSeason })?.seasonNumber
+                    ?? seasons.first?.seasonNumber
+            }
             if let personalRecord,
                personalRecord.nextSeasonDate != nil || personalRecord.nextSeasonDateUnknown == true {
                 updateAppointmentNotification(for: personalRecord, date: personalRecord.nextSeasonDate)
@@ -349,13 +355,6 @@ struct SeriesDetailView: View {
                     tint: .pink,
                     symbol: "flame.fill"
                 ),
-                WorkMetric(
-                    id: "detail-season-count",
-                    label: "季数",
-                    value: "\(series.manualSeasonCount ?? seasons.count)季",
-                    tint: .teal,
-                    symbol: "square.stack.3d.up.fill"
-                )
             ], usesDarkAppearance: true)
 
             TagFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
@@ -490,118 +489,168 @@ struct SeriesDetailView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 8) {
+                seriesFact("总季数", value: "\(series.manualSeasonCount ?? seasons.count)季")
+                seriesFact("总集数", value: totalEpisodeCount > 0 ? "\(totalEpisodeCount)集" : "待读取")
+                seriesFact("上线时间", value: series.onlineDate?.formatted(
+                    Date.FormatStyle()
+                        .locale(Locale(identifier: "zh_CN"))
+                        .year().month().day()
+                ) ?? "未公开")
+            }
+            .padding(12)
+            .background(DetailTheme.cell, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
             Divider()
                 .overlay(.white.opacity(0.12))
         }
     }
 
+    private func seriesFact(_ title: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.60))
+            Text(value)
+                .font(.subheadline.weight(.medium).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.90))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private func personalSection() -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             SectionTitle(title: "我的评分与点评", symbol: "number.circle")
                 .foregroundStyle(.white)
 
             if let personalRecord {
-                VStack(spacing: 0) {
-                    LabeledContent("完结状态") {
-                        Picker("完结状态", selection: completionStatusBinding) {
-                            ForEach(SeriesCompletionStatus.allCases) { status in
-                                Text(status.title).tag(status.rawValue)
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
-                        .accessibilityIdentifier("completion-status-picker")
-                    }
-                    .frame(minHeight: 48)
-                    Divider().overlay(.white.opacity(0.12))
-                    Toggle("连载", isOn: isSerializingBinding)
-                        .tint(DetailTheme.accent)
-                        .frame(minHeight: 48)
-                        .accessibilityIdentifier("serializing-toggle")
-                        .disabled(completionStatus == .completed)
-                    Divider().overlay(.white.opacity(0.12))
-                    LabeledContent(series.isSerializing && completionStatus != .completed ? "已更新" : "总集数") {
-                        Text(totalEpisodeCount > 0 ? "\(totalEpisodeCount)集" : "待读取")
-                            .foregroundStyle(.white.opacity(0.84))
-                            .monospacedDigit()
-                    }
-                    .frame(minHeight: 44)
-                    Divider().overlay(.white.opacity(0.12))
-                    LabeledContent("上线时间") {
-                        Text(series.onlineDate?.formatted(
-                            Date.FormatStyle()
-                                .locale(Locale(identifier: "zh_CN"))
-                                .year().month().day()
-                        ) ?? "未公开")
-                            .foregroundStyle(.white.opacity(0.84))
-                    }
-                    .frame(minHeight: 44)
-                    Divider().overlay(.white.opacity(0.12))
-                    LabeledContent("观看状态") {
-                        Picker("观看状态", selection: shelfStateBinding(for: personalRecord)) {
-                            ForEach(ShelfState.allCases) { state in
-                                Text(state.title).tag(state.rawValue)
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
-                        .accessibilityIdentifier("shelf-state-picker")
-                    }
-                    .frame(minHeight: 48)
-                    Divider().overlay(.white.opacity(0.12))
-                    Toggle("追更", isOn: followUpdatesBinding(for: personalRecord))
-                        .tint(DetailTheme.accent)
-                        .frame(minHeight: 52)
-                        .accessibilityIdentifier("follow-updates-toggle")
-                        .disabled(completionStatus == .completed)
-                    Divider().overlay(.white.opacity(0.12))
-                    OptionalDatePickerRow(
-                        date: nextSeasonDateBinding(for: personalRecord),
-                        usesDarkAppearance: true,
-                        nextSeasonNumber: (series.manualSeasonCount ?? (seasons.map(\.seasonNumber).max() ?? 0)) + 1
-                    )
-                    .accessibilityIdentifier("next-season-date-picker")
-                    .disabled(completionStatus == .completed)
-                    Toggle("即将上线", isOn: nextSeasonDateUnknownBinding(for: personalRecord))
-                        .tint(DetailTheme.accent)
-                        .frame(minHeight: 48)
-                        .accessibilityIdentifier("next-season-date-unknown")
-                        .disabled(completionStatus == .completed)
-                    Divider().overlay(.white.opacity(0.12))
-                    Stepper(value: manualSeasonCountBinding, in: 0...99) {
-                        HStack {
-                            Text("总季数")
-                            Spacer(minLength: 8)
-                            Text("\(manualSeasonCount)季")
-                                .monospacedDigit()
-                                .foregroundStyle(.white.opacity(0.84))
-                        }
-                    }
-                    .frame(minHeight: 52)
-                    .accessibilityIdentifier("manual-season-count-stepper")
-                    .disabled(completionStatus == .completed)
-                }
-                .font(.body)
-                .foregroundStyle(.white)
-                .tint(.white)
-                .padding(.horizontal, AppLayout.pageInset)
-                .padding(.vertical, 4)
-                .background(DetailTheme.cell, in: RoundedRectangle(cornerRadius: 12))
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("观看状态与季集")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.76))
 
-                RatingScorePicker(initialRating: personalRecord.myRating, usesDarkAppearance: true) { value in
-                    commitPersonalRating(value, for: personalRecord)
-                }
-                characterRatingsSection(for: personalRecord)
-                ReviewEditor(
-                    initialText: personalRecord.review,
-                    placeholder: "写下整部漫剧的感受",
-                    usesDarkAppearance: true,
-                    accessibilityIdentifier: "personal-review-input",
-                    onCommit: { value in
-                        commitPersonalReview(value, for: personalRecord)
+                    VStack(spacing: 0) {
+                        LabeledContent("完结状态") {
+                            Picker("完结状态", selection: completionStatusBinding) {
+                                ForEach(SeriesCompletionStatus.allCases) { status in
+                                    Text(status.title).tag(status.rawValue)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .accessibilityIdentifier("completion-status-picker")
+                        }
+                        .frame(minHeight: 48)
+                        Divider().overlay(.white.opacity(0.12))
+                        Toggle("连载", isOn: isSerializingBinding)
+                            .tint(DetailTheme.accent)
+                            .frame(minHeight: 48)
+                            .accessibilityIdentifier("serializing-toggle")
+                            .disabled(completionStatus == .completed)
+                        Divider().overlay(.white.opacity(0.12))
+                        LabeledContent("观看状态") {
+                            Picker("观看状态", selection: shelfStateBinding(for: personalRecord)) {
+                                ForEach(ShelfState.allCases) { state in
+                                    Text(state.title).tag(state.rawValue)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .accessibilityIdentifier("shelf-state-picker")
+                        }
+                        .frame(minHeight: 48)
+
+                        if let selectedSeasonRecord {
+                            Divider().overlay(.white.opacity(0.12))
+                            LabeledContent("选择季数") {
+                                Picker("选择季数", selection: $selectedSeasonNumber) {
+                                    ForEach(seasons, id: \.seasonNumber) { season in
+                                        Text("第\(season.seasonNumber)季")
+                                            .tag(Optional(season.seasonNumber))
+                                    }
+                                }
+                                .labelsHidden()
+                                .pickerStyle(.menu)
+                                .accessibilityIdentifier("detail-season-selector")
+                            }
+                            .frame(minHeight: 48)
+                            Divider().overlay(.white.opacity(0.12))
+                            LabeledContent("本季集数") {
+                                Text(selectedSeasonRecord.episodeCount > 0
+                                     ? "\(selectedSeasonRecord.episodeCount)集"
+                                     : "待读取")
+                                    .foregroundStyle(.white.opacity(0.84))
+                                    .monospacedDigit()
+                            }
+                            .frame(minHeight: 44)
+                        } else {
+                            Divider().overlay(.white.opacity(0.12))
+                            LabeledContent("季集资料") {
+                                Text("尚未读取")
+                                    .foregroundStyle(.white.opacity(0.64))
+                            }
+                            .frame(minHeight: 44)
+                        }
                     }
-                )
-                .id("personal-review-input")
+                    .font(.body)
+                    .foregroundStyle(.white)
+                    .tint(.white)
+                    .padding(.horizontal, AppLayout.pageInset)
+                    .padding(.vertical, 4)
+                    .background(DetailTheme.cell, in: RoundedRectangle(cornerRadius: 12))
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("追更与预约")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.76))
+
+                    VStack(spacing: 0) {
+                        Toggle("追更", isOn: followUpdatesBinding(for: personalRecord))
+                            .tint(DetailTheme.accent)
+                            .frame(minHeight: 52)
+                            .accessibilityIdentifier("follow-updates-toggle")
+                            .disabled(completionStatus == .completed)
+                        Divider().overlay(.white.opacity(0.12))
+                        OptionalDatePickerRow(
+                            date: nextSeasonDateBinding(for: personalRecord),
+                            usesDarkAppearance: true,
+                            nextSeasonNumber: (series.manualSeasonCount ?? (seasons.map(\.seasonNumber).max() ?? 0)) + 1,
+                            dateUnknown: nextSeasonDateUnknownBinding(for: personalRecord)
+                        )
+                        .accessibilityIdentifier("next-season-date-picker")
+                        .disabled(completionStatus == .completed)
+                    }
+                    .font(.body)
+                    .foregroundStyle(.white)
+                    .tint(.white)
+                    .padding(.horizontal, AppLayout.pageInset)
+                    .padding(.vertical, 4)
+                    .background(DetailTheme.cell, in: RoundedRectangle(cornerRadius: 12))
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("作品评价")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.76))
+
+                    RatingScorePicker(initialRating: personalRecord.myRating, usesDarkAppearance: true) { value in
+                        commitPersonalRating(value, for: personalRecord)
+                    }
+                    characterRatingsSection(for: personalRecord)
+                    ReviewEditor(
+                        initialText: personalRecord.review,
+                        placeholder: "写下整部漫剧的感受",
+                        usesDarkAppearance: true,
+                        accessibilityIdentifier: "personal-review-input",
+                        onCommit: { value in
+                            commitPersonalReview(value, for: personalRecord)
+                        }
+                    )
+                    .id("personal-review-input")
+                }
 
                 if let personalSaveError {
                     VStack(alignment: .leading, spacing: 8) {
@@ -698,23 +747,13 @@ struct SeriesDetailView: View {
         )
     }
 
-    private var manualSeasonCount: Int {
-        series.manualSeasonCount ?? seasons.count
-    }
-
     private var totalEpisodeCount: Int {
         seasons.reduce(0) { $0 + $1.episodeCount }
     }
 
-    private var manualSeasonCountBinding: Binding<Int> {
-        Binding(
-            get: { manualSeasonCount },
-            set: { value in
-                series.manualSeasonCount = value
-                series.updatedAt = .now
-                savePersonalChanges()
-            }
-        )
+    private var selectedSeasonRecord: SeasonRecord? {
+        guard let selectedSeasonNumber else { return nil }
+        return seasons.first { $0.seasonNumber == selectedSeasonNumber }
     }
 
     private var isSerializingBinding: Binding<Bool> {
