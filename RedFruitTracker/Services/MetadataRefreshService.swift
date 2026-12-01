@@ -127,13 +127,14 @@ enum MetadataRefreshService {
 
         var seasonsByNumber: [Int: SeasonRecord] = [:]
         for season in seasons { seasonsByNumber[season.seasonNumber] = season }
+        let primaryLinkWasReused = seasons.filter { $0.sourceURL == series.sourceURL }.count > 1
         for season in seasons where season.isManualSeason != true && season.isUnverifiedSeason != true {
             let officialID = season.sourceURL.flatMap(URL.init(string:)).flatMap(HTMLMetadata.officialSeriesID(in:))
             let verifiedNumber = officialID.flatMap { metadata.confirmedSeasonNumbersByID[$0] }
+                ?? (primaryLinkWasReused && season.sourceURL == series.sourceURL ? metadata.currentSeasonNumber : nil)
             let confirmedAsDifferentSeason = verifiedNumber.map { $0 != season.seasonNumber } == true
             let confirmedOutsideGroup = officialID.map(metadata.rejectedSeasonIDs.contains) == true
-            if confirmedOutsideGroup
-                || confirmedAsDifferentSeason {
+            if confirmedOutsideGroup || confirmedAsDifferentSeason {
                 season.isUnverifiedSeason = true
                 season.updatedAt = .now
             }
@@ -154,9 +155,6 @@ enum MetadataRefreshService {
             if season.title.isEmpty { season.title = metadataSeason.title ?? "第\(metadataSeason.seasonNumber)季" }
             season.episodeCount = metadataSeason.updatedEpisodeCount(existing: season.episodeCount)
             if metadataSeason.isOfficialSeason {
-                season.isUnverifiedSeason = false
-                season.isManualSeason = false
-            } else if metadataSeason.isOfficialSearchVerified {
                 season.isUnverifiedSeason = false
                 season.isManualSeason = false
             }

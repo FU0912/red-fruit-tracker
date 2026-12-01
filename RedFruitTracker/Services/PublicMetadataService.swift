@@ -24,7 +24,7 @@ struct PublicSeriesMetadata {
     var seasonRefreshIssues: [String] = []
     var confirmedSeasonNumbersByID: [String: Int] = [:]
     var rejectedSeasonIDs: Set<String> = []
-    var seasonDiscoveryComplete = false
+    var currentSeasonNumber: Int?
 }
 
 struct CoverImageCandidate: Hashable, Sendable {
@@ -209,7 +209,6 @@ struct PublicSeasonMetadata: Sendable {
     var episodes: [PublicEpisodeMetadata]
     var isEpisodeCountEstimated = false
     var isOfficialSeason = false
-    var isOfficialSearchVerified = false
 
     func updatedEpisodeCount(existing: Int) -> Int {
         if isOfficialSeason { return isEpisodeCountEstimated || episodeCount <= 0 ? existing : episodeCount }
@@ -332,7 +331,8 @@ actor PublicMetadataService {
         } catch {
             throw MetadataRefreshError(step: "读取作品来源", error: error)
         }
-        let detailURL = HTMLMetadata.officialDetailURL(in: html)
+        let detailURL = HTMLMetadata.officialSeriesID(in: url).map(HTMLMetadata.officialDetailURL(seriesID:))
+            ?? HTMLMetadata.officialDetailURL(in: html)
         var detailHTML = html
         var detailBaseURL = url
         var seasonIssues: [String] = []
@@ -366,9 +366,10 @@ actor PublicMetadataService {
         var seasons: [PublicSeasonMetadata] = []
         var rejectedSeasonIDs: Set<String> = []
         var confirmedSeasonNumbersByID: [String: Int] = [:]
-        var seasonDiscoveryComplete = false
+        var currentSeasonNumber: Int?
         var groupedTitle: String?
-        if let current = HTMLMetadata.officialSeasonPage(in: metadataHTML, baseURL: detailBaseURL) {
+        if let current = HTMLMetadata.officialSeasonPage(in: metadataHTML, baseURL: detailBaseURL),
+           HTMLMetadata.officialSeriesID(in: detailBaseURL).map({ $0 == current.seriesID }) ?? true {
             if let groupID = current.groupID {
                 let discovered = try await discoverSeasons(
                     current: current, groupID: groupID, knownLinks: knownSeasonLinks, refresh: refresh
@@ -390,6 +391,7 @@ actor PublicMetadataService {
                 season.sourceURL.flatMap(URL.init(string:)).flatMap(HTMLMetadata.officialSeriesID(in:))
                     .map { ($0, season.seasonNumber) }
             }, uniquingKeysWith: { first, _ in first })
+            currentSeasonNumber = confirmedSeasonNumbersByID[current.seriesID]
         } else if detailURL != nil || HTMLMetadata.officialSeriesID(in: url) != nil
                     || HTMLMetadata.isVideoAnimationSharePage(in: html)
                     || ["novelquickapp.com", "hongguoduanju.com", "www.hongguoduanju.com"].contains(url.host?.lowercased() ?? "") {
@@ -435,7 +437,7 @@ actor PublicMetadataService {
             seasonRefreshIssues: seasonIssues,
             confirmedSeasonNumbersByID: confirmedSeasonNumbersByID,
             rejectedSeasonIDs: rejectedSeasonIDs,
-            seasonDiscoveryComplete: seasonDiscoveryComplete
+            currentSeasonNumber: currentSeasonNumber
         )
 
         guard rawTitle != nil
@@ -453,11 +455,10 @@ actor PublicMetadataService {
         groupID: String,
         knownLinks: [Int: String],
         refresh: Bool
-    ) async throws -> (seasons: [PublicSeasonMetadata], baseTitle: String?, issues: [String], rejectedIDs: Set<String>, complete: Bool) {
+    ) async throws -> (seasons: [PublicSeasonMetadata], baseTitle: String?, issues: [String], rejectedIDs: Set<String>) {
         let baseTitle = HTMLMetadata.seasonSearchTitle(current.title)
         var candidates: [String: Int] = [:]
         var issues: [String] = []
-        var searchComplete = false
         for (number, link) in knownLinks {
             if let url = URL(string: link), let id = HTMLMetadata.officialSeriesID(in: url), id != current.seriesID {
                 candidates[id] = number
@@ -465,14 +466,15 @@ actor PublicMetadataService {
         }
 
         if let baseTitle {
-            var hasMore = true
             do {
                 let firstPage = try await searchSeasons(query: baseTitle, baseTitle: baseTitle, page: 1, refresh: refresh)
                 for (id, number) in firstPage.matches where id != current.seriesID {
                     candidates[id] = number
                 }
                 let pageLimit = min(max(firstPage.totalPages, 1), 50)
-                hasMore = firstPage.totalPages > pageLimit
+                if firstPage.totalPages > pageLimit || (pageLimit == 1 && firstPage.hasMore) {
+                    issues.append("官网搜索结果超出本次可核对范围，季数清单可能不完整。")
+                }
                 if pageLimit > 1 {
                     for start in stride(from: 2, through: pageLimit, by: 4) {
                         try Task.checkCancellation()
@@ -510,10 +512,8 @@ actor PublicMetadataService {
                 try Task.checkCancellation()
                 issues.append(MetadataRefreshError(step: "查找同剧各季（第 1 页）", error: error).localizedDescription)
             }
-            searchComplete = !hasMore && issues.isEmpty
-            if hasMore { issues.append("官网搜索结果超过本次核对上限，季数清单可能不完整。") }
-
-            let currentNumber = HTMLMetadata.numberOfSeason(title: current.title, baseTitle: baseTitle) ?? 1
+            let currentNumber = current.explicitNumber
+                ?? HTMLMetadata.numberOfSeason(title: current.title, baseTitle: baseTitle) ?? 1
             let foundNumbers = Set(candidates.values).union([currentNumber])
             let missing = (1...(foundNumbers.max() ?? 1)).filter { !foundNumbers.contains($0) }
             for number in missing.prefix(6) {
@@ -558,7 +558,6 @@ actor PublicMetadataService {
                             }
                             season.seasonNumber = confirmedNumber
                             season.title = "第\(confirmedNumber)季"
-                            season.isOfficialSearchVerified = true
                             guard season.episodeCount > 0, !season.isEpisodeCountEstimated else {
                                 return (confirmedNumber, id, season, "读取第 \(confirmedNumber) 季详情 · 官网未返回集数（作品 ID \(id)）。")
                             }
@@ -600,9 +599,10 @@ actor PublicMetadataService {
         } else {
             issues.append("当前作品标题带数字，官网缺少可核对的季号。")
         }
-        for (number, matches) in Dictionary(grouping: verified, by: \.seasonNumber).sorted(by: { $0.key < $1.key })
-            where !canPlacePrimary || number != primary.seasonNumber {
-            if matches.count == 1 {
+        for (number, matches) in Dictionary(grouping: verified, by: \.seasonNumber).sorted(by: { $0.key < $1.key }) {
+            if canPlacePrimary && number == primary.seasonNumber {
+                issues.append("第 \(number) 季有多个官网候选，采用当前链接的作品。")
+            } else if matches.count == 1 {
                 seasons += matches
             } else {
                 issues.append("第 \(number) 季有多个官网候选，暂未合并。")
@@ -613,13 +613,7 @@ actor PublicMetadataService {
         if !missing.isEmpty {
             issues.append("官网尚未核实季号 \(missing.map(String.init).joined(separator: "、"))。")
         }
-        let seasonNumbers = Set(seasons.map(\.seasonNumber))
-        let complete = searchComplete
-            && !seasonNumbers.isEmpty
-            && seasons.allSatisfy { $0.episodeCount > 0 && !$0.isEpisodeCountEstimated }
-            && seasonNumbers == Set(1...(seasonNumbers.max() ?? 1))
-            && issues.isEmpty
-        return (seasons.sorted { $0.seasonNumber < $1.seasonNumber }, confirmedBaseTitle, issues, rejectedIDs, complete)
+        return (seasons.sorted { $0.seasonNumber < $1.seasonNumber }, confirmedBaseTitle, issues, rejectedIDs)
     }
 
     private func searchSeasons(query: String, baseTitle: String, page: Int, refresh: Bool) async throws
@@ -2020,8 +2014,7 @@ enum HTMLMetadata {
             episodeCount: episodeCount > 0 ? episodeCount : observedCount,
             sourceURL: sourceURL,
             episodes: episodes,
-            isEpisodeCountEstimated: !hasPublishedCount,
-            isOfficialSeason: true
+            isEpisodeCountEstimated: !hasPublishedCount
         )
     }
 

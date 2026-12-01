@@ -2510,8 +2510,8 @@ private struct SeasonChangeLogView: View {
         showingError = true
     }
 
-    private func countText(_ value: Int?, unit: String = "") -> String {
-        value.map { "\($0)\(unit)" } ?? "未记录"
+    private func countText(_ value: Int?) -> String {
+        value.map(String.init) ?? "未记录"
     }
 }
 
@@ -3130,9 +3130,6 @@ struct AddSeriesView: View {
 
                 season.title = metadataSeason.title ?? "第\(metadataSeason.seasonNumber)季"
                 if metadataSeason.isOfficialSeason {
-                    season.isManualSeason = false
-                    season.isUnverifiedSeason = false
-                } else if metadataSeason.isOfficialSearchVerified {
                     season.isManualSeason = false
                     season.isUnverifiedSeason = false
                 } else if detectedSeasons.isEmpty && includeFirstSeason {

@@ -116,8 +116,8 @@ enum LibraryFilter: String, CaseIterable, Identifiable {
     case unstarted
     case watching
     case finished
-    case paused
     case ratingRanking
+    case paused
     case dropped
 
     var id: String { rawValue }
