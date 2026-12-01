@@ -21,6 +21,9 @@ struct SeriesDetailView: View {
     @Query(sort: \SeriesRecord.createdAt, order: .reverse)
     private var allSeries: [SeriesRecord]
 
+    @AppStorage private var showsRelatedWorks: Bool
+    @AppStorage private var allowsFileAttachments: Bool
+
     @State private var isIntroExpanded = false
     @State private var notice: String?
     @State private var personalSaveError: String?
@@ -33,6 +36,8 @@ struct SeriesDetailView: View {
         self.series = series
 
         let sourceSeriesID = series.sourceSeriesID
+        _showsRelatedWorks = AppStorage(wrappedValue: false, "redFruitTracker.detail.showsRelatedWorks.\(sourceSeriesID)")
+        _allowsFileAttachments = AppStorage(wrappedValue: false, "redFruitTracker.detail.allowsFileAttachments.\(sourceSeriesID)")
         _allSeasons = Query(
             filter: #Predicate<SeasonRecord> { season in
                 season.sourceSeriesID == sourceSeriesID
@@ -60,8 +65,10 @@ struct SeriesDetailView: View {
             VStack(alignment: .leading, spacing: AppLayout.sectionSpacing) {
                 detailHeader
                 introSection
-                relatedWorksSection
-                relatedScreenshotSection
+                if showsRelatedWorks {
+                    relatedWorksSection
+                }
+                RelatedScreenshotSection(series: series, allowsFileAttachments: allowsFileAttachments)
                 personalSection()
             }
             .padding(.horizontal, AppLayout.pageInset)
@@ -80,13 +87,31 @@ struct SeriesDetailView: View {
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    isShowingSeriesEdit = true
+                Menu {
+                    Button {
+                        isShowingSeriesEdit = true
+                    } label: {
+                        Label("编辑作品", systemImage: "pencil")
+                    }
+                    .accessibilityIdentifier("edit-series-button")
+
+                    Button {
+                        showsRelatedWorks.toggle()
+                    } label: {
+                        Label(showsRelatedWorks ? "隐藏相关作品" : "打开相关作品", systemImage: "link")
+                    }
+
+                    Button {
+                        allowsFileAttachments.toggle()
+                    } label: {
+                        Label(allowsFileAttachments ? "关闭文件上传" : "允许上传文件", systemImage: "doc.badge.plus")
+                    }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
-                .accessibilityLabel("编辑作品")
-                .accessibilityIdentifier("edit-series-button")
+                .menuOrder(.fixed)
+                .accessibilityLabel("作品选项")
+                .accessibilityIdentifier("series-options-menu")
             }
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
@@ -203,10 +228,6 @@ struct SeriesDetailView: View {
             $0.sourceSeriesID != series.sourceSeriesID
                 && $0.relatedIPKey?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalizedKey
         }
-    }
-
-    private var relatedScreenshotSection: some View {
-        RelatedScreenshotSection(series: series)
     }
 
     @ViewBuilder
@@ -934,6 +955,7 @@ private struct RelatedScreenshotSection: View {
     @Environment(\.modelContext) private var modelContext
 
     let series: SeriesRecord
+    let allowsFileAttachments: Bool
 
     @State private var isChoosingSource = false
     @State private var isPickingPhotos = false
@@ -952,7 +974,9 @@ private struct RelatedScreenshotSection: View {
         .accessibilityIdentifier("related-screenshot-section")
         .confirmationDialog("添加相关截图", isPresented: $isChoosingSource, titleVisibility: .visible) {
             Button("从相册选取") { isPickingPhotos = true }
-            Button("从文件选取") { isPickingFiles = true }
+            if allowsFileAttachments {
+                Button("从文件选取") { isPickingFiles = true }
+            }
         }
         .sheet(isPresented: $isPickingPhotos) {
             RelatedScreenshotPhotoPicker(selectionLimit: RelatedScreenshotImage.maximumCount - attachments.count) { providers in
@@ -1053,8 +1077,10 @@ private struct RelatedScreenshotSection: View {
     private func chooseSource() {
         if screenshotAttachments.count >= RelatedScreenshotImage.maximumCount {
             notice = "每部作品最多添加 \(RelatedScreenshotImage.maximumCount) 项相关截图和文件。"
-        } else {
+        } else if allowsFileAttachments {
             isChoosingSource = true
+        } else {
+            isPickingPhotos = true
         }
     }
 
