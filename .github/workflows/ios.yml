@@ -29,7 +29,7 @@ permissions:
 
 jobs:
   simulator:
-    if: ${{ !startsWith(github.ref, 'refs/heads/codex/folder-picker-probe-') && !startsWith(github.ref, 'refs/heads/codex/uikit-pdf-picker-probe-') }}
+    if: ${{ !startsWith(github.ref, 'refs/heads/codex/folder-picker-probe-') && !startsWith(github.ref, 'refs/heads/codex/uikit-pdf-picker-probe-') && !startsWith(github.ref, 'refs/heads/codex/swiftui-folder-importer-probe-') }}
     runs-on: macos-15-intel
 
     steps:
@@ -355,3 +355,80 @@ jobs:
         with:
           name: uikit-pdf-picker-probe-build-log
           path: uikit-pdf-picker-probe-build.log
+
+  swiftui-folder-importer-probe:
+    if: ${{ startsWith(github.ref, 'refs/heads/codex/swiftui-folder-importer-probe-') }}
+    runs-on: macos-15-intel
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Select Xcode with the iOS 26 SDK
+        run: |
+          xcode_path="$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' -type d | sort | tail -n 1)"
+          test -n "$xcode_path"
+          echo "DEVELOPER_DIR=$xcode_path/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$xcode_path/Contents/Developer" xcodebuild -version
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - name: Generate native SwiftUI file importer project
+        working-directory: SwiftUIFolderImporterProbe
+        run: xcodegen generate --spec project.yml
+
+      - name: Build native SwiftUI file importer app
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project SwiftUIFolderImporterProbe/SwiftUIFolderImporterProbe.xcodeproj \
+            -scheme SwiftUIFolderImporterProbe \
+            -destination 'generic/platform=iOS' \
+            -sdk iphoneos \
+            -configuration Debug \
+            -archivePath build/SwiftUIFolderImporterProbe.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            | tee swiftui-folder-importer-probe-build.log
+
+      - name: Verify SwiftUI probe uses fileImporter
+        run: |
+          grep -Fq '.fileImporter(' SwiftUIFolderImporterProbe/Sources/SwiftUIFolderImporterProbeApp.swift
+          grep -Fq 'allowedContentTypes: [.directory]' SwiftUIFolderImporterProbe/Sources/SwiftUIFolderImporterProbeApp.swift
+          if grep -R -n 'UIDocumentPickerViewController' SwiftUIFolderImporterProbe; then
+            echo "The SwiftUI probe must use the native fileImporter API."
+            exit 1
+          fi
+
+      - name: Package unsigned native SwiftUI file importer IPA
+        run: |
+          set -euo pipefail
+          app_path="build/SwiftUIFolderImporterProbe.xcarchive/Products/Applications/SwiftUIFolderImporterProbe.app"
+          test -d "$app_path"
+          mkdir -p build/SwiftUIFolderImporterProbe-ipa/Payload artifacts
+          cp -R "$app_path" build/SwiftUIFolderImporterProbe-ipa/Payload/
+          (cd build/SwiftUIFolderImporterProbe-ipa && zip -qry "$GITHUB_WORKSPACE/artifacts/SwiftUIFolderImporterProbe.ipa" Payload)
+          plutil -lint "$app_path/Info.plist"
+
+      - name: Publish native SwiftUI file importer IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="swiftui-folder-importer-probe-${GITHUB_RUN_NUMBER}"
+          gh release create "$tag" \
+            --target "$GITHUB_SHA" \
+            --title "Native SwiftUI folder importer probe ${GITHUB_RUN_NUMBER}" \
+            --notes "Independent SwiftUI fileImporter folder-selection probe with persistent on-screen diagnostics. This app contains no UIDocumentPickerViewController and does not modify backup or restore features." \
+            --prerelease
+          gh release upload "$tag" artifacts/SwiftUIFolderImporterProbe.ipa
+
+      - name: Upload native SwiftUI file importer build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: swiftui-folder-importer-probe-build-log
+          path: swiftui-folder-importer-probe-build.log
