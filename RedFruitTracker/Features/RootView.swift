@@ -32,6 +32,19 @@ extension Notification.Name {
     static let applyLibraryTagSearch = Notification.Name("RedFruitTracker.applyLibraryTagSearch")
 }
 
+extension View {
+    func metadataRefreshAlert(_ report: MetadataRefreshReport?, isPresented: Binding<Bool>) -> some View {
+        alert(report?.title ?? "更新结果", isPresented: isPresented, presenting: report) { report in
+            if !report.errors.isEmpty {
+                Button("复制错误") { UIPasteboard.general.string = report.copyText }
+            }
+            Button("确定", role: .cancel) {}
+        } message: { report in
+            Text(report.message)
+        }
+    }
+}
+
 struct RootView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
@@ -176,17 +189,10 @@ struct RootView: View {
             defaultFilename: backupExportFilename,
             onCompletion: finishManualBackupExport
         )
-        .alert(metadataRefresh.report?.title ?? "更新结果", isPresented: Binding(
+        .metadataRefreshAlert(metadataRefresh.report, isPresented: Binding(
             get: { metadataRefresh.report != nil && scenePhase == .active },
             set: { if !$0 { metadataRefresh.dismissReport() } }
-        ), presenting: metadataRefresh.report) { report in
-            if !report.errors.isEmpty {
-                Button("复制错误") { UIPasteboard.general.string = report.copyText }
-            }
-            Button("确定", role: .cancel) {}
-        } message: { report in
-            Text(report.message)
-        }
+        ))
         .alert("文件备份与恢复", isPresented: Binding(
             get: { fileBackupFeedback != nil },
             set: {
@@ -1456,12 +1462,14 @@ private struct StatsView: View {
         case ranking
         case appointments
         case filter(LibraryFilter)
+        case seasonChanges
 
         var id: String {
             switch self {
             case .ranking: return "ranking"
             case .appointments: return "appointments"
             case .filter(let filter): return "filter-\(filter.rawValue)"
+            case .seasonChanges: return "seasonChanges"
             }
         }
     }
@@ -1672,8 +1680,8 @@ private struct StatsView: View {
                         }
                     }
 
-                    NavigationLink {
-                        SeasonChangeLogView(series: series, snapshots: snapshots)
+                    Button {
+                        openPage = .seasonChanges
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: "arrow.triangle.2.circlepath")
@@ -1699,6 +1707,7 @@ private struct StatsView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color(uiColor: .secondarySystemGroupedBackground))
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("season-change-log-link")
@@ -1744,6 +1753,10 @@ private struct StatsView: View {
                 }
             case .appointments:
                 UpdateNotificationListView(initialSegment: 1, onOpenSeries: onOpenSeries)
+            case .seasonChanges:
+                NavigationStack {
+                    SeasonChangeLogView(series: series, snapshots: snapshots)
+                }
             }
         }
         .task(id: request) {
@@ -2337,18 +2350,15 @@ private struct FilteredSeriesView: View {
 }
 
 private struct SeasonChangeLogView: View {
+    @Environment(\.dismiss) private var dismiss
+
     let series: [SeriesRecord]
     let snapshots: [OfficialSnapshot]
 
-    private var changes: [SeasonCountChange] {
-        SeasonChangeHistory.changes(from: snapshots)
-    }
-
-    private var titles: [String: String] {
-        Dictionary(uniqueKeysWithValues: series.map { ($0.sourceSeriesID, $0.title) })
-    }
-
     var body: some View {
+        let changes = SeasonChangeHistory.changes(from: snapshots)
+        let titles = Dictionary(series.map { ($0.sourceSeriesID, $0.title) }, uniquingKeysWith: { first, _ in first })
+
         Group {
             if changes.isEmpty {
                 ContentUnavailableView(
@@ -2374,8 +2384,15 @@ private struct SeasonChangeLogView: View {
                 .listStyle(.insetGrouped)
             }
         }
-        .navigationTitle("季集数变化")
+        .navigationTitle("季集数变化记录")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("返回") { dismiss() }
+                    .accessibilityIdentifier("season-change-log-back")
+            }
+        }
     }
 
     private func countText(_ value: Int?) -> String {

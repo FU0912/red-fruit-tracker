@@ -30,6 +30,8 @@ struct SeriesDetailView: View {
     @State private var pendingBrowserFallbackURL: URL?
     @State private var isShowingSeriesEdit = false
     @State private var isShowingRelatedSeriesAdd = false
+    @State private var isRefreshingSeries = false
+    @State private var refreshReport: MetadataRefreshReport?
     @State private var selectedSeasonNumber: Int?
 
     init(series: SeriesRecord) {
@@ -95,6 +97,12 @@ struct SeriesDetailView: View {
                     }
                     .accessibilityIdentifier("edit-series-button")
 
+                    Button(action: refreshSeries) {
+                        Label(isRefreshingSeries ? "正在更新此作品…" : "更新此作品", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(isRefreshingSeries)
+                    .accessibilityIdentifier("refresh-series-button")
+
                     Button {
                         showsRelatedWorks.toggle()
                     } label: {
@@ -107,10 +115,15 @@ struct SeriesDetailView: View {
                         Label(allowsFileAttachments ? "关闭文件上传" : "允许上传文件", systemImage: "doc.badge.plus")
                     }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    if isRefreshingSeries {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: "ellipsis.circle")
+                    }
                 }
                 .menuOrder(.fixed)
-                .accessibilityLabel("作品选项")
+                .accessibilityLabel(isRefreshingSeries ? "作品选项，正在更新" : "作品选项")
                 .accessibilityIdentifier("series-options-menu")
             }
             ToolbarItemGroup(placement: .keyboard) {
@@ -129,6 +142,10 @@ struct SeriesDetailView: View {
         .sheet(isPresented: $isShowingSeriesEdit) {
             EditSeriesView(series: series)
         }
+        .metadataRefreshAlert(refreshReport, isPresented: Binding(
+            get: { refreshReport != nil && scenePhase == .active },
+            set: { if !$0 { refreshReport = nil } }
+        ))
         .alert("提示", isPresented: Binding(
             get: { notice != nil },
             set: { if !$0 { notice = nil } }
@@ -159,6 +176,41 @@ struct SeriesDetailView: View {
         .onDisappear { flushPersonalChanges() }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { flushPersonalChanges() }
+        }
+    }
+
+    private func refreshSeries() {
+        guard !isRefreshingSeries else { return }
+        let workTitle = "《\(series.title)》"
+        isRefreshingSeries = true
+
+        Task { @MainActor in
+            defer { isRefreshingSeries = false }
+            do {
+                switch try await MetadataRefreshService.refresh(series, in: modelContext) {
+                case .updated(let issues):
+                    RecentSeriesWidgetSnapshot.refresh(context: modelContext)
+                    refreshReport = MetadataRefreshReport(
+                        title: issues.isEmpty ? "更新完成" : "部分资料更新失败",
+                        summary: issues.isEmpty ? "\(workTitle)的公开资料已更新。" : "\(workTitle)已保存成功读取的资料。",
+                        errors: issues
+                    )
+                case .alreadyRunning:
+                    refreshReport = MetadataRefreshReport(
+                        title: "正在更新", summary: "\(workTitle)正在更新。", errors: []
+                    )
+                case .removed:
+                    refreshReport = MetadataRefreshReport(
+                        title: "更新已停止", summary: "\(workTitle)已从书架移除。", errors: []
+                    )
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                refreshReport = MetadataRefreshReport(
+                    title: "更新失败", summary: workTitle, errors: [error.localizedDescription]
+                )
+            }
         }
     }
 
