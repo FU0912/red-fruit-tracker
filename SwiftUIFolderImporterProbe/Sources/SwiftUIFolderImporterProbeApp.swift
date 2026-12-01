@@ -19,7 +19,7 @@ private struct FolderImporterProbeView: View {
         VStack(spacing: 12) {
             Button {
                 record("用户点击「选择文件夹」")
-                record("请求呈现 SwiftUI fileImporter · allowedContentTypes=[directory] · allowsMultipleSelection=false")
+                record("请求呈现 SwiftUI fileImporter · allowedContentTypes=[folder] · allowsMultipleSelection=false")
                 showImporter = true
             } label: {
                 Label("选择文件夹", systemImage: "folder")
