@@ -1,38 +1,25 @@
 import Foundation
 
 enum BackupDestination: Sendable {
-    case manual
     case automatic
 
     static let pathLabel = "iCloud 云盘 → 漫剧记录 → iCloud Drive"
     static let authorizationKey = "redFruitTracker.fixedBackupFolderBookmark"
     private static let path = ["漫剧记录", "iCloud Drive"]
     private static let cloudDocsRoot = "com~apple~CloudDocs"
-    private var filenamePrefix: String { self == .manual ? "漫剧记录备份" : "漫剧记录自动备份" }
+    private var filenamePrefix: String { "漫剧记录自动备份" }
 
     static var isConfigured: Bool { UserDefaults.standard.data(forKey: authorizationKey) != nil }
 
     static func reusableBookmark() -> Data? {
         let defaults = UserDefaults.standard
-        let legacySettings = ["redFruitTracker.backupDestination.manual", "redFruitTracker.backupDestination.automatic"]
+        let legacySettings = ["redFruitTracker.backupDestination.automatic"]
         let bookmarks = legacySettings.compactMap { defaults.dictionary(forKey: $0)?["folderBookmark"] as? Data }
             + [defaults.data(forKey: "redFruitTracker.automaticFileBackupFolderBookmark")].compactMap { $0 }
 
         return bookmarks.first { bookmark in
             (try? withFolder(bookmark: bookmark) { _ in true }) == true
         }
-    }
-
-    static func makeBookmark(for selection: URL) throws -> Data {
-        guard selection.startAccessingSecurityScopedResource() else { throw DestinationError.accessDenied }
-        let bookmark: Data
-        do {
-            defer { selection.stopAccessingSecurityScopedResource() }
-            _ = try targetFolder(in: selection)
-            bookmark = try selection.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
-        }
-        try withFolder(bookmark: bookmark) { _ in }
-        return bookmark
     }
 
     func write(_ archive: LibraryBackupArchive, calendar: Calendar = .autoupdatingCurrent) throws {
@@ -99,10 +86,10 @@ enum BackupDestination: Sendable {
 
         var errorDescription: String? {
             switch self {
-            case .notConfigured: return "请先在备份菜单点「授权固定备份目录」。"
-            case .wrongDirectory: return "请选择「\(BackupDestination.pathLabel)」或它的上一级「漫剧记录」。"
-            case .permissionExpired: return "备份目录授权已失效，请重新授权。"
-            case .accessDenied: return "iOS 未授予这个备份目录的访问权限，请重新授权。"
+            case .notConfigured: return "自动备份目录尚未授权。"
+            case .wrongDirectory: return "自动备份授权目录不是预期的 iCloud Drive 位置。"
+            case .permissionExpired: return "自动备份目录授权已失效。"
+            case .accessDenied: return "iOS 未授予自动备份目录访问权限。"
             }
         }
     }

@@ -3,7 +3,29 @@ import Charts
 import ImageIO
 import SwiftData
 import SwiftUI
+import UniformTypeIdentifiers
 @preconcurrency import UIKit
+
+private struct ManualBackupFileDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+
+    let data: Data
+
+    init(data: Data) {
+        self.data = data
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        self.data = data
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
 
 extension Notification.Name {
     static let searchLibraryTag = Notification.Name("RedFruitTracker.searchLibraryTag")
@@ -21,8 +43,11 @@ struct RootView: View {
     @State private var isShowingAdd = false
     @State private var fileBackupFeedback: String?
     @State private var isCreatingBackup = false
+    @State private var isExportingBackup = false
+    @State private var backupExportDocument: ManualBackupFileDocument?
+    @State private var backupExportFilename = "漫剧记录备份"
+    @State private var pendingManualBackupTimestamp: Date?
     @State private var isImportingBackup = false
-    @State private var isAuthorizingBackupFolder = false
     @State private var backupSuccessMessage: String?
     @State private var backupSuccessTask: Task<Void, Never>?
     @State private var clipboardFeedback: String?
@@ -44,7 +69,6 @@ struct RootView: View {
                 onAdd: { isShowingAdd = true },
                 onImportFromClipboard: importClipboardShare,
                 onExportBackup: exportBackup,
-                onAuthorizeBackup: { isAuthorizingBackupFolder = true },
                 onImportBackup: { isImportingBackup = true }
             )
             .tabItem {
@@ -141,12 +165,13 @@ struct RootView: View {
                 }
             }
         }
-        .sheet(isPresented: $isAuthorizingBackupFolder) {
-            BackupDocumentPicker(authorizesFolder: true) { result in
-                isAuthorizingBackupFolder = false
-                storeBackupAuthorization(result)
-            }
-        }
+        .fileExporter(
+            isPresented: $isExportingBackup,
+            document: backupExportDocument,
+            contentType: .json,
+            defaultFilename: backupExportFilename,
+            onCompletion: finishManualBackupExport
+        )
         .alert("文件备份与恢复", isPresented: Binding(
             get: { fileBackupFeedback != nil },
             set: {
@@ -173,21 +198,19 @@ struct RootView: View {
 
     @MainActor
     private func exportBackup() {
-        guard !isCreatingBackup else { return }
-        guard BackupDestination.isConfigured else {
-            fileBackupFeedback = "首次使用请在备份菜单点「授权固定备份目录」，选择「\(BackupDestination.pathLabel)」或上一级「漫剧记录」。"
-            return
-        }
+        guard !isCreatingBackup, !isExportingBackup else { return }
         isCreatingBackup = true
         Task { @MainActor in
             defer { isCreatingBackup = false }
             do {
                 let archive = try LibraryBackupArchive.export(from: modelContext)
-                try await Task.detached(priority: .userInitiated) {
-                    try BackupDestination.manual.write(archive)
+                let data = try await Task.detached(priority: .userInitiated) {
+                    try archive.encodedData()
                 }.value
-                lastFileBackupTimestamp = archive.exportedAt.timeIntervalSince1970
-                showBackupSuccessToast("备份成功")
+                backupExportDocument = ManualBackupFileDocument(data: data)
+                backupExportFilename = "漫剧记录备份_\(BackupDestination.timestamp(archive.exportedAt, calendar: .autoupdatingCurrent))"
+                pendingManualBackupTimestamp = archive.exportedAt
+                isExportingBackup = true
             } catch {
                 fileBackupFeedback = "导出失败。\(error.localizedDescription)"
             }
@@ -202,27 +225,29 @@ struct RootView: View {
         saveBackupAuthorization(bookmark)
     }
 
-    @MainActor
-    private func storeBackupAuthorization(_ result: Result<URL, Error>) {
-        Task { @MainActor in
-            do {
-                let folder = try result.get()
-                let bookmark = try await Task.detached(priority: .userInitiated) {
-                    try BackupDestination.makeBookmark(for: folder)
-                }.value
-                saveBackupAuthorization(bookmark)
-                showBackupSuccessToast("固定备份目录已授权")
-            } catch {
-                guard (error as? CocoaError)?.code != .userCancelled else { return }
-                fileBackupFeedback = "目录授权失败。\(error.localizedDescription)"
-            }
-        }
-    }
-
     private func saveBackupAuthorization(_ bookmark: Data) {
         UserDefaults.standard.set(bookmark, forKey: BackupDestination.authorizationKey)
-        automaticBackupStatus = "已授权固定备份目录"
+        automaticBackupStatus = "自动备份目录已授权"
         AutomaticFileBackupService.scheduleNextRun()
+    }
+
+    @MainActor
+    private func finishManualBackupExport(_ result: Result<URL, Error>) {
+        defer {
+            backupExportDocument = nil
+            pendingManualBackupTimestamp = nil
+        }
+
+        switch result {
+        case .success:
+            if let pendingManualBackupTimestamp {
+                lastFileBackupTimestamp = pendingManualBackupTimestamp.timeIntervalSince1970
+            }
+            showBackupSuccessToast("备份成功")
+        case .failure(let error):
+            guard (error as? CocoaError)?.code != .userCancelled else { return }
+            fileBackupFeedback = "导出失败。\(error.localizedDescription)"
+        }
     }
 
     @MainActor
@@ -441,7 +466,6 @@ private struct LibraryView: View {
     let onAdd: () -> Void
     let onImportFromClipboard: () -> Void
     let onExportBackup: () -> Void
-    let onAuthorizeBackup: () -> Void
     let onImportBackup: () -> Void
 
     @AppStorage("redFruitTracker.officialRatingTrendCleaned") private var didClearLegacyRatingTrend = false
@@ -479,7 +503,6 @@ private struct LibraryView: View {
                             onCancel: refresh.stop,
                             onRefreshAll: { refresh.start(in: modelContext) },
                             onExportBackup: onExportBackup,
-                            onAuthorizeBackup: onAuthorizeBackup,
                             onImportBackup: onImportBackup
                         )
                         LibraryEmptyState(
@@ -499,7 +522,6 @@ private struct LibraryView: View {
                             onCancel: refresh.stop,
                             onRefreshAll: { refresh.start(in: modelContext) },
                             onExportBackup: onExportBackup,
-                            onAuthorizeBackup: onAuthorizeBackup,
                             onImportBackup: onImportBackup
                         )
                             .listRowInsets(EdgeInsets())
@@ -697,8 +719,6 @@ private struct LibraryView: View {
 
 private struct LibraryHeader: View {
     @AppStorage("redFruitTracker.lastFileBackupTimestamp") private var lastBackupTimestamp = 0.0
-    @AppStorage("redFruitTracker.automaticFileBackupStatus") private var automaticBackupStatus = "尚未设置备份目录"
-    @AppStorage(BackupDestination.authorizationKey) private var backupAuthorization: Data?
     @Binding var searchText: String
     let isRefreshing: Bool
     let progress: BatchRefreshProgress
@@ -707,7 +727,6 @@ private struct LibraryHeader: View {
     let onCancel: () -> Void
     let onRefreshAll: () -> Void
     let onExportBackup: () -> Void
-    let onAuthorizeBackup: () -> Void
     let onImportBackup: () -> Void
     @FocusState private var isSearchFocused: Bool
 
@@ -740,14 +759,9 @@ private struct LibraryHeader: View {
                                 Image(systemName: "square.and.arrow.up")
                             }
                         }
-                        Button(action: onAuthorizeBackup) {
-                            Label("授权固定备份目录", systemImage: "folder.badge.gearshape")
-                        }
                         Button(action: onImportBackup) {
                             Label("从文件恢复", systemImage: "square.and.arrow.down")
                         }
-                    } header: {
-                        Text(backupAuthorization == nil ? "固定备份目录待授权" : automaticBackupStatus)
                     }
                 } label: {
                     Image(systemName: "externaldrive")

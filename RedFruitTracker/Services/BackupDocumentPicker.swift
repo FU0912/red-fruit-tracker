@@ -3,7 +3,6 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct BackupDocumentPicker: UIViewControllerRepresentable {
-    var authorizesFolder = false
     let onResult: (Result<URL, Error>) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -11,12 +10,7 @@ struct BackupDocumentPicker: UIViewControllerRepresentable {
     }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker: UIDocumentPickerViewController
-        if authorizesFolder {
-            picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
-        } else {
-            picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
-        }
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
         picker.delegate = context.coordinator
         picker.allowsMultipleSelection = false
         picker.shouldShowFileExtensions = true

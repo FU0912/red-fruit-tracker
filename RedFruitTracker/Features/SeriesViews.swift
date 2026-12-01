@@ -489,35 +489,9 @@ struct SeriesDetailView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 8) {
-                seriesFact("总季数", value: "\(series.manualSeasonCount ?? seasons.count)季")
-                seriesFact("总集数", value: totalEpisodeCount > 0 ? "\(totalEpisodeCount)集" : "待读取")
-                seriesFact("上线时间", value: series.onlineDate?.formatted(
-                    Date.FormatStyle()
-                        .locale(Locale(identifier: "zh_CN"))
-                        .year().month().day()
-                ) ?? "未公开")
-            }
-            .padding(12)
-            .background(DetailTheme.cell, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-
             Divider()
                 .overlay(.white.opacity(0.12))
         }
-    }
-
-    private func seriesFact(_ title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.white.opacity(0.60))
-            Text(value)
-                .font(.subheadline.weight(.medium).monospacedDigit())
-                .foregroundStyle(.white.opacity(0.90))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func personalSection() -> some View {
@@ -745,10 +719,6 @@ struct SeriesDetailView: View {
                 savePersonalChanges()
             }
         )
-    }
-
-    private var totalEpisodeCount: Int {
-        seasons.reduce(0) { $0 + $1.episodeCount }
     }
 
     private var selectedSeasonRecord: SeasonRecord? {

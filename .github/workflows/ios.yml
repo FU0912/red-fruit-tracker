@@ -167,8 +167,8 @@ jobs:
             echo "File-based backup must not request an iCloud container entitlement."
             exit 1
           fi
-          if ! grep -Fq 'BackupDestination.manual.write(archive)' RedFruitTracker/Features/RootView.swift || ! grep -Fq 'UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)' RedFruitTracker/Services/BackupDocumentPicker.swift; then
-            echo "File-based backup requires a direct write and document-picker restore."
+          if ! grep -Fq '.fileExporter(' RedFruitTracker/Features/RootView.swift || ! grep -Fq 'UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)' RedFruitTracker/Services/BackupDocumentPicker.swift; then
+            echo "File-based backup requires the system save panel and document-picker restore."
             exit 1
           fi
 
