@@ -73,6 +73,7 @@ enum MetadataRefreshService {
                 predicate: #Predicate<EpisodeRecord> { $0.sourceSeriesID == sourceID }
             ))
         }
+        let previousSeasonCounts = visibleSeasonCounts(seasons)
         let hasSnapshotData = metadata.officialHeatScore != nil
             || !(metadata.officialHeatText?.isEmpty ?? true)
             || !metadata.seasons.isEmpty
@@ -126,6 +127,17 @@ enum MetadataRefreshService {
 
         var seasonsByNumber: [Int: SeasonRecord] = [:]
         for season in seasons { seasonsByNumber[season.seasonNumber] = season }
+        for season in seasons where season.isManualSeason != true && season.isUnverifiedSeason != true {
+            let officialID = season.sourceURL.flatMap(URL.init(string:)).flatMap(HTMLMetadata.officialSeriesID(in:))
+            let verifiedNumber = officialID.flatMap { metadata.confirmedSeasonNumbersByID[$0] }
+            let confirmedAsDifferentSeason = verifiedNumber.map { $0 != season.seasonNumber } == true
+            let confirmedOutsideGroup = officialID.map(metadata.rejectedSeasonIDs.contains) == true
+            if confirmedOutsideGroup
+                || confirmedAsDifferentSeason {
+                season.isUnverifiedSeason = true
+                season.updatedAt = .now
+            }
+        }
         var episodesByNumber: [String: EpisodeRecord] = [:]
         for episode in episodes {
             let key = "\(episode.seasonNumber)#\(episode.episodeNumber)"
@@ -141,6 +153,13 @@ enum MetadataRefreshService {
             }
             if season.title.isEmpty { season.title = metadataSeason.title ?? "第\(metadataSeason.seasonNumber)季" }
             season.episodeCount = metadataSeason.updatedEpisodeCount(existing: season.episodeCount)
+            if metadataSeason.isOfficialSeason {
+                season.isUnverifiedSeason = false
+                season.isManualSeason = false
+            } else if metadataSeason.isOfficialSearchVerified {
+                season.isUnverifiedSeason = false
+                season.isManualSeason = false
+            }
             season.sourceURL = metadataSeason.sourceURL ?? season.sourceURL ?? series.sourceURL
             season.updatedAt = .now
 
@@ -161,7 +180,11 @@ enum MetadataRefreshService {
             }
         }
 
-        upsertSnapshot(for: sourceID, metadata: metadata, storedSeasons: Array(seasonsByNumber.values), previous: previousSnapshot, in: context)
+        upsertSnapshot(
+            for: sourceID, metadata: metadata,
+            before: previousSeasonCounts, after: visibleSeasonCounts(Array(seasonsByNumber.values)),
+            previous: previousSnapshot, in: context
+        )
         do {
             try context.saveAndNotifyCloudBackup()
         } catch {
@@ -170,10 +193,17 @@ enum MetadataRefreshService {
         return .updated(issues: metadata.seasonRefreshIssues)
     }
 
+    private static func visibleSeasonCounts(_ seasons: [SeasonRecord]) -> [Int: Int] {
+        Dictionary(seasons.filter { $0.isUnverifiedSeason != true }.map {
+            ($0.seasonNumber, $0.episodeCount)
+        }, uniquingKeysWith: { first, _ in first })
+    }
+
     private static func upsertSnapshot(
         for sourceID: String,
         metadata: PublicSeriesMetadata,
-        storedSeasons: [SeasonRecord],
+        before: [Int: Int],
+        after: [Int: Int],
         previous: OfficialSnapshot?,
         in context: ModelContext
     ) {
@@ -184,19 +214,19 @@ enum MetadataRefreshService {
         let unchangedHeat = metadata.officialHeatScore == nil || previous?.officialHeatScore == metadata.officialHeatScore
         let unchangedHeatText = metadata.officialHeatText?.isEmpty != false
             || previous?.officialHeatText == metadata.officialHeatText
-        let expectedSeasonCount = hasSeasonCounts ? storedSeasons.count : nil
-        let expectedEpisodeCount = hasSeasonCounts
-            ? storedSeasons.map(\.episodeCount).reduce(0, +)
-            : nil
-        let unchangedSeasonCounts = !hasSeasonCounts
-            || (previous?.seasonCount == expectedSeasonCount && previous?.episodeCount == expectedEpisodeCount)
-        if previous != nil, unchangedHeat, unchangedHeatText, unchangedSeasonCounts { return }
+        let changedSeasons = hasSeasonCounts && before != after
+        if previous != nil, unchangedHeat, unchangedHeatText, !changedSeasons { return }
 
         let snapshot = OfficialSnapshot(sourceSeriesID: sourceID)
         snapshot.officialHeatScore = metadata.officialHeatScore
         snapshot.officialHeatText = metadata.officialHeatText
-        snapshot.seasonCount = expectedSeasonCount
-        snapshot.episodeCount = expectedEpisodeCount
+        if hasSeasonCounts {
+            snapshot.seasonCount = after.count
+            snapshot.episodeCount = SeasonCountComparison.episodeTotal(after)
+            snapshot.seasonCountComparisonData = try? JSONEncoder().encode(
+                SeasonCountComparison(before: before, after: after)
+            )
+        }
         context.insert(snapshot)
     }
 }

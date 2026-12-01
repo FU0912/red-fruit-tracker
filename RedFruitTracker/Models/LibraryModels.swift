@@ -117,6 +117,7 @@ enum LibraryFilter: String, CaseIterable, Identifiable {
     case watching
     case finished
     case paused
+    case ratingRanking
     case dropped
 
     var id: String { rawValue }
@@ -133,6 +134,7 @@ enum LibraryFilter: String, CaseIterable, Identifiable {
         case .unstarted: return "未开始"
         case .watching: return "观看中"
         case .finished: return "已看完"
+        case .ratingRanking: return "我的评分排行"
         case .paused: return "暂时搁置"
         case .dropped: return "弃剧"
         }
@@ -150,6 +152,7 @@ enum LibraryFilter: String, CaseIterable, Identifiable {
         case .unstarted: return "bookmark"
         case .watching: return "play.circle"
         case .finished: return "checkmark.circle"
+        case .ratingRanking: return "star"
         case .paused: return "pause.circle"
         case .dropped: return "minus.circle"
         }
@@ -434,6 +437,20 @@ enum RatingPresentation {
     }
 }
 
+struct SeasonCountComparison: Codable, Equatable {
+    let before: [Int: Int]
+    let after: [Int: Int]
+
+    var seasonNumbers: [Int] {
+        Set(before.keys).union(after.keys).filter { before[$0] != after[$0] }.sorted()
+    }
+
+    static func episodeTotal(_ counts: [Int: Int]) -> Int? {
+        guard counts.values.allSatisfy({ $0 > 0 }) else { return nil }
+        return counts.values.reduce(0, +)
+    }
+}
+
 struct SeasonCountChange: Identifiable, Equatable {
     let sourceSeriesID: String
     let capturedAt: Date
@@ -441,6 +458,7 @@ struct SeasonCountChange: Identifiable, Equatable {
     let currentSeasonCount: Int?
     let previousEpisodeCount: Int?
     let currentEpisodeCount: Int?
+    let comparison: SeasonCountComparison?
 
     var id: String {
         "\(sourceSeriesID)-\(capturedAt.timeIntervalSinceReferenceDate)"
@@ -452,28 +470,35 @@ enum SeasonChangeHistory {
         Dictionary(grouping: snapshots, by: \.sourceSeriesID)
             .flatMap { sourceSeriesID, values -> [SeasonCountChange] in
                 let ordered = values.sorted { $0.capturedAt < $1.capturedAt }
-                guard let first = ordered.first else { return [SeasonCountChange]() }
-
-                var previous = first
+                var previous: OfficialSnapshot?
                 var changes: [SeasonCountChange] = []
-                for current in ordered.dropFirst() {
-                    let seasonChanged = previous.seasonCount != nil
+                for current in ordered {
+                    let comparison = current.seasonCountComparisonData.flatMap {
+                        try? JSONDecoder().decode(SeasonCountComparison.self, from: $0)
+                    }
+                    let seasonChanged = previous?.seasonCount != nil
                         && current.seasonCount != nil
-                        && previous.seasonCount != current.seasonCount
-                    let episodeChanged = previous.episodeCount != nil
+                        && previous?.seasonCount != current.seasonCount
+                    let episodeChanged = previous?.episodeCount != nil
                         && current.episodeCount != nil
-                        && previous.episodeCount != current.episodeCount
-                    if seasonChanged || episodeChanged {
+                        && previous?.episodeCount != current.episodeCount
+                    let hasChanges = comparison.map { !$0.seasonNumbers.isEmpty } ?? (seasonChanged || episodeChanged)
+                    if current.isSeasonChangeHidden != true, hasChanges {
                         changes.append(SeasonCountChange(
                             sourceSeriesID: sourceSeriesID,
                             capturedAt: current.capturedAt,
-                            previousSeasonCount: previous.seasonCount,
-                            currentSeasonCount: current.seasonCount,
-                            previousEpisodeCount: previous.episodeCount,
-                            currentEpisodeCount: current.episodeCount
+                            previousSeasonCount: comparison.map { $0.before.count } ?? previous?.seasonCount,
+                            currentSeasonCount: comparison.map { $0.after.count } ?? current.seasonCount,
+                            previousEpisodeCount: comparison == nil
+                                ? previous?.episodeCount
+                                : comparison.flatMap { SeasonCountComparison.episodeTotal($0.before) },
+                            currentEpisodeCount: comparison == nil
+                                ? current.episodeCount
+                                : comparison.flatMap { SeasonCountComparison.episodeTotal($0.after) },
+                            comparison: comparison
                         ))
                     }
-                    previous = current
+                    if current.seasonCount != nil || current.episodeCount != nil { previous = current }
                 }
                 return changes
             }
@@ -613,6 +638,8 @@ final class SeasonRecord {
     var seasonNumber: Int
     var title: String
     var episodeCount: Int
+    var isUnverifiedSeason: Bool?
+    var isManualSeason: Bool?
     var sourceURL: String?
     var myRating: Double?
     var review: String = ""
@@ -820,6 +847,8 @@ final class OfficialSnapshot {
     var reviewCount: Int?
     var seasonCount: Int?
     var episodeCount: Int?
+    var seasonCountComparisonData: Data?
+    var isSeasonChangeHidden: Bool?
 
     init(sourceSeriesID: String, capturedAt: Date = .now) {
         self.sourceSeriesID = sourceSeriesID

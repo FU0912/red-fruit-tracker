@@ -21,8 +21,8 @@ struct SeriesDetailView: View {
     @Query(sort: \SeriesRecord.createdAt, order: .reverse)
     private var allSeries: [SeriesRecord]
 
-    @AppStorage private var showsRelatedWorks: Bool
     @AppStorage private var allowsFileAttachments: Bool
+    @State private var relatedWorksVisibility: Bool?
 
     @State private var isIntroExpanded = false
     @State private var notice: String?
@@ -38,7 +38,6 @@ struct SeriesDetailView: View {
         self.series = series
 
         let sourceSeriesID = series.sourceSeriesID
-        _showsRelatedWorks = AppStorage(wrappedValue: false, "redFruitTracker.detail.showsRelatedWorks.\(sourceSeriesID)")
         _allowsFileAttachments = AppStorage(wrappedValue: false, "redFruitTracker.detail.allowsFileAttachments.\(sourceSeriesID)")
         _allSeasons = Query(
             filter: #Predicate<SeasonRecord> { season in
@@ -54,8 +53,7 @@ struct SeriesDetailView: View {
     }
 
     private var seasons: [SeasonRecord] {
-        allSeasons
-            .sorted { $0.seasonNumber < $1.seasonNumber }
+        allSeasons.filter { $0.isUnverifiedSeason != true }
     }
 
     private var personalRecord: PersonalRecord? {
@@ -67,7 +65,7 @@ struct SeriesDetailView: View {
             VStack(alignment: .leading, spacing: AppLayout.sectionSpacing) {
                 detailHeader
                 introSection
-                if showsRelatedWorks {
+                if isShowingRelatedWorks {
                     relatedWorksSection
                 }
                 RelatedScreenshotSection(series: series, allowsFileAttachments: allowsFileAttachments)
@@ -104,9 +102,9 @@ struct SeriesDetailView: View {
                     .accessibilityIdentifier("refresh-series-button")
 
                     Button {
-                        showsRelatedWorks.toggle()
+                        relatedWorksVisibility = !isShowingRelatedWorks
                     } label: {
-                        Label(showsRelatedWorks ? "隐藏相关作品" : "打开相关作品", systemImage: "link")
+                        Label(isShowingRelatedWorks ? "隐藏相关作品" : "打开相关作品", systemImage: "link")
                     }
 
                     Button {
@@ -191,8 +189,10 @@ struct SeriesDetailView: View {
                 case .updated(let issues):
                     RecentSeriesWidgetSnapshot.refresh(context: modelContext)
                     refreshReport = MetadataRefreshReport(
-                        title: issues.isEmpty ? "更新完成" : "部分资料更新失败",
-                        summary: issues.isEmpty ? "\(workTitle)的公开资料已更新。" : "\(workTitle)已保存成功读取的资料。",
+                        title: "更新完成",
+                        summary: issues.isEmpty
+                            ? "\(workTitle)的公开资料已更新。"
+                            : "\(workTitle)已保存已核实的资料。季集核对结果和未完成项目如下。",
                         errors: issues
                     )
                 case .alreadyRunning:
@@ -280,6 +280,10 @@ struct SeriesDetailView: View {
             $0.sourceSeriesID != series.sourceSeriesID
                 && $0.relatedIPKey?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalizedKey
         }
+    }
+
+    private var isShowingRelatedWorks: Bool {
+        relatedWorksVisibility ?? !relatedSeries.isEmpty
     }
 
     @ViewBuilder
@@ -579,24 +583,6 @@ struct SeriesDetailView: View {
                         .foregroundStyle(.white.opacity(0.76))
 
                     VStack(spacing: 0) {
-                        LabeledContent("完结状态") {
-                            Picker("完结状态", selection: completionStatusBinding) {
-                                ForEach(SeriesCompletionStatus.allCases) { status in
-                                    Text(status.title).tag(status.rawValue)
-                                }
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.menu)
-                            .accessibilityIdentifier("completion-status-picker")
-                        }
-                        .frame(minHeight: 48)
-                        Divider().overlay(.white.opacity(0.12))
-                        Toggle("连载", isOn: isSerializingBinding)
-                            .tint(DetailTheme.accent)
-                            .frame(minHeight: 48)
-                            .accessibilityIdentifier("serializing-toggle")
-                            .disabled(completionStatus == .completed)
-                        Divider().overlay(.white.opacity(0.12))
                         LabeledContent("观看状态") {
                             Picker("观看状态", selection: shelfStateBinding(for: personalRecord)) {
                                 ForEach(ShelfState.allCases) { state in
@@ -606,6 +592,24 @@ struct SeriesDetailView: View {
                             .labelsHidden()
                             .pickerStyle(.menu)
                             .accessibilityIdentifier("shelf-state-picker")
+                        }
+                        .frame(minHeight: 48)
+                        Divider().overlay(.white.opacity(0.12))
+                        Toggle("连载", isOn: isSerializingBinding)
+                            .tint(DetailTheme.accent)
+                            .frame(minHeight: 48)
+                            .accessibilityIdentifier("serializing-toggle")
+                            .disabled(completionStatus == .completed)
+                        Divider().overlay(.white.opacity(0.12))
+                        LabeledContent("完结状态") {
+                            Picker("完结状态", selection: completionStatusBinding) {
+                                ForEach(SeriesCompletionStatus.allCases) { status in
+                                    Text(status.title).tag(status.rawValue)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .accessibilityIdentifier("completion-status-picker")
                         }
                         .frame(minHeight: 48)
 
@@ -663,7 +667,7 @@ struct SeriesDetailView: View {
                         OptionalDatePickerRow(
                             date: nextSeasonDateBinding(for: personalRecord),
                             usesDarkAppearance: true,
-                            nextSeasonNumber: (series.manualSeasonCount ?? (seasons.map(\.seasonNumber).max() ?? 0)) + 1,
+                            nextSeasonNumber: (availableSeasonNumbers.last ?? 0) + 1,
                             dateUnknown: nextSeasonDateUnknownBinding(for: personalRecord)
                         )
                         .accessibilityIdentifier("next-season-date-picker")
@@ -794,9 +798,7 @@ struct SeriesDetailView: View {
     }
 
     private var availableSeasonNumbers: [Int] {
-        let recorded = Set(seasons.map(\.seasonNumber))
-        let manualCount = min(max(series.manualSeasonCount ?? 0, 0), 999)
-        return recorded.union((0..<manualCount).map { $0 + 1 }).sorted()
+        seasons.map(\.seasonNumber)
     }
 
     private func seasonSelection(from numbers: [Int]) -> Binding<Int> {

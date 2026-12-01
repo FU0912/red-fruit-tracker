@@ -1009,7 +1009,7 @@ private struct SeriesCard: View {
                             WorkMetric(
                                 id: "series-card-season-count",
                                 label: "季数",
-                                value: "\(max(series.manualSeasonCount ?? 0, seasons.count))季",
+                                value: "\(seasons.filter { $0.isUnverifiedSeason != true }.count)季",
                                 tint: .teal,
                                 symbol: "square.stack.3d.up.fill"
                             )
@@ -1755,7 +1755,7 @@ private struct StatsView: View {
                 UpdateNotificationListView(initialSegment: 1, onOpenSeries: onOpenSeries)
             case .seasonChanges:
                 NavigationStack {
-                    SeasonChangeLogView(series: series, snapshots: snapshots)
+                    SeasonChangeLogView(series: series)
                 }
             }
         }
@@ -2158,9 +2158,6 @@ private struct UpdateNotificationListView: View {
     }
 
     private func deleteAppointment(for item: UpdateNotificationRecord) {
-        if item.scheduledAt <= .now {
-            advanceSeasonCount(for: item)
-        }
         let sourceID = item.sourceSeriesID
         let descriptor = FetchDescriptor<PersonalRecord>(
             predicate: #Predicate<PersonalRecord> { $0.sourceSeriesID == sourceID }
@@ -2176,39 +2173,15 @@ private struct UpdateNotificationListView: View {
     }
 
     private func markAsRead(_ item: UpdateNotificationRecord) {
-        if item.scheduledAt <= .now {
-            advanceSeasonCount(for: item)
-        }
         item.isRead = true
     }
 
-    private func advanceSeasonCount(for notification: UpdateNotificationRecord) {
-        guard !notification.isRead else { return }
-        let sourceID = notification.sourceSeriesID
-        guard let work = series.first(where: { $0.sourceSeriesID == sourceID }) else { return }
-        let currentCount = work.manualSeasonCount ?? seasons
-            .filter { $0.sourceSeriesID == sourceID }
+    private func nextSeasonNumber(for notification: UpdateNotificationRecord) -> Int {
+        let number = seasons.lazy
+            .filter { $0.sourceSeriesID == notification.sourceSeriesID && $0.isUnverifiedSeason != true }
             .map(\.seasonNumber)
             .max() ?? 0
-        work.manualSeasonCount = max(currentCount, nextSeasonNumber(for: notification))
-        work.updatedAt = .now
-    }
-
-    private func nextSeasonNumber(for notification: UpdateNotificationRecord) -> Int {
-        let sourceID = notification.sourceSeriesID
-        let seriesDescriptor = FetchDescriptor<SeriesRecord>(
-            predicate: #Predicate<SeriesRecord> { $0.sourceSeriesID == sourceID }
-        )
-        if let count = (try? modelContext.fetch(seriesDescriptor))?.first?.manualSeasonCount {
-            return count + 1
-        }
-        let descriptor = FetchDescriptor<SeasonRecord>(
-            predicate: #Predicate<SeasonRecord> { season in
-                season.sourceSeriesID == sourceID
-            }
-        )
-        let seasons = (try? modelContext.fetch(descriptor)) ?? []
-        return (seasons.map(\.seasonNumber).max() ?? 0) + 1
+        return number + 1
     }
 }
 
@@ -2235,6 +2208,9 @@ private extension StatsView {
             return series.filter { item in
                 item.isSerializing && item.completionStatus != SeriesCompletionStatus.completed.rawValue
             }.count
+        case .ratingRanking:
+            let ratedIDs = Set(personalRecords.filter { $0.myRating != nil }.map(\.sourceSeriesID))
+            return series.filter { ratedIDs.contains($0.sourceSeriesID) }.count
         case .unstarted, .watching, .finished, .paused, .dropped:
             return series.filter { item in
                 ShelfState.resolve(
@@ -2283,10 +2259,24 @@ private struct FilteredSeriesView: View {
     @Query private var personalRecords: [PersonalRecord]
 
     private var filteredSeries: [SeriesRecord] {
-        series.filter { item in
+        if filter == .ratingRanking {
+            let ratings = Dictionary(personalRecords.compactMap { record in
+                record.myRating.map { (record.sourceSeriesID, $0) }
+            }, uniquingKeysWith: { first, _ in first })
+            return series.filter { ratings[$0.sourceSeriesID] != nil }.sorted {
+                let left = ratings[$0.sourceSeriesID] ?? 0
+                let right = ratings[$1.sourceSeriesID] ?? 0
+                if left != right { return left > right }
+                if $0.createdAt != $1.createdAt { return $0.createdAt > $1.createdAt }
+                return $0.sourceSeriesID < $1.sourceSeriesID
+            }
+        }
+        return series.filter { item in
             switch filter {
             case .all:
                 return true
+            case .ratingRanking:
+                return false
             case .completed:
                 return item.completionStatus == SeriesCompletionStatus.completed.rawValue
             case .ongoing:
@@ -2309,15 +2299,16 @@ private struct FilteredSeriesView: View {
     }
 
     var body: some View {
-        Group {
-            if filteredSeries.isEmpty {
+        let visibleSeries = filteredSeries
+        return Group {
+            if visibleSeries.isEmpty {
                 ContentUnavailableView(
                     filter.title,
                     systemImage: filter.systemImage,
-                    description: Text("暂时没有符合条件的作品")
+                    description: Text(filter == .ratingRanking ? "为作品填上我的评分后，就会出现在这里。" : "暂时没有符合条件的作品")
                 )
             } else {
-                List(filteredSeries) { item in
+                List(visibleSeries) { item in
                     SeriesCard(
                         series: item,
                         seasons: seasons.filter { $0.sourceSeriesID == item.sourceSeriesID },
@@ -2349,11 +2340,38 @@ private struct FilteredSeriesView: View {
     }
 }
 
+private struct SeasonChangeFile: FileDocument {
+    static var readableContentTypes: [UTType] { [.plainText] }
+    let data: Data
+
+    init(text: String) {
+        data = Data(text.utf8)
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        self.data = data
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+
 private struct SeasonChangeLogView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
+    @Query(sort: \OfficialSnapshot.capturedAt, order: .reverse) private var snapshots: [OfficialSnapshot]
+    @State private var exportDocument: SeasonChangeFile?
+    @State private var showingExporter = false
+    @State private var pendingDeletion: SeasonCountChange?
+    @State private var showingDeleteConfirmation = false
+    @State private var errorMessage = ""
+    @State private var showingError = false
 
     let series: [SeriesRecord]
-    let snapshots: [OfficialSnapshot]
 
     var body: some View {
         let changes = SeasonChangeHistory.changes(from: snapshots)
@@ -2368,18 +2386,42 @@ private struct SeasonChangeLogView: View {
                 )
             } else {
                 List(changes) { change in
+                    let title = titles[change.sourceSeriesID] ?? "未命名作品"
+                    let details = detailLines(for: change)
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(titles[change.sourceSeriesID] ?? "未命名作品")
-                            .font(.headline)
-                        Text("季数：\(countText(change.previousSeasonCount)) → \(countText(change.currentSeasonCount))")
-                            .font(.subheadline)
-                        Text("集数：\(countText(change.previousEpisodeCount)) → \(countText(change.currentEpisodeCount))")
-                            .font(.subheadline)
-                        Text(change.capturedAt.formatted(date: .abbreviated, time: .shortened))
+                        HStack(alignment: .top) {
+                            Text(title).font(.headline)
+                            Spacer()
+                            Menu {
+                                Button("保存到文件", systemImage: "square.and.arrow.down") {
+                                    let lines = [title, changeTime(change)] + details
+                                    exportDocument = SeasonChangeFile(text: lines.joined(separator: "\n"))
+                                    showingExporter = true
+                                }
+                                Button("删除记录", systemImage: "trash", role: .destructive) {
+                                    pendingDeletion = change
+                                    showingDeleteConfirmation = true
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                                    .font(.title3)
+                                    .accessibilityLabel("记录选项")
+                            }
+                        }
+                        ForEach(details, id: \.self) { line in
+                            Text(line).font(.subheadline)
+                        }
+                        Text(changeTime(change))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 6)
+                    .swipeActions {
+                        Button("删除", systemImage: "trash", role: .destructive) {
+                            pendingDeletion = change
+                            showingDeleteConfirmation = true
+                        }
+                    }
                 }
                 .listStyle(.insetGrouped)
             }
@@ -2393,10 +2435,83 @@ private struct SeasonChangeLogView: View {
                     .accessibilityIdentifier("season-change-log-back")
             }
         }
+        .fileExporter(
+            isPresented: $showingExporter,
+            document: exportDocument,
+            contentType: .plainText,
+            defaultFilename: "季集数变化"
+        ) { result in
+            if case .failure(let error) = result { showError(error) }
+        }
+        .alert("删除这条变化记录？", isPresented: $showingDeleteConfirmation) {
+            Button("取消", role: .cancel) { pendingDeletion = nil }
+            Button("删除", role: .destructive) { deleteChange() }
+        }
+        .alert("操作失败", isPresented: $showingError) {
+            Button("确定", role: .cancel) {}
+        } message: {
+            Text(errorMessage)
+        }
     }
 
-    private func countText(_ value: Int?) -> String {
-        value.map(String.init) ?? "未记录"
+    private func detailLines(for change: SeasonCountChange) -> [String] {
+        func countDescription(_ count: Int?) -> String {
+            count.map { "\($0) 集" } ?? "集数未记录"
+        }
+        var lines = [
+            "总季数：\(countText(change.previousSeasonCount)) → \(countText(change.currentSeasonCount))",
+            "总集数：\(countText(change.previousEpisodeCount)) → \(countText(change.currentEpisodeCount))"
+        ]
+        guard let comparison = change.comparison else {
+            return lines + ["旧记录未保存分季明细"]
+        }
+        for number in comparison.seasonNumbers {
+            let before = comparison.before[number]
+            let after = comparison.after[number]
+            let prefix = "第\(number)季"
+            if let before, let after, before > 0 {
+                let action = after < before ? "删减 \(before - after) 集"
+                    : after > before ? "增加 \(after - before) 集" : "集数未变"
+                lines.append("\(prefix)：\(before) → \(after) 集（\(action)）")
+            } else if let after {
+                let action = before == nil ? "新增" : "集数已确认"
+                lines.append("\(prefix)\(action) · \(countDescription(after > 0 ? after : nil))")
+            } else {
+                lines.append("\(prefix)：原记录 \(countDescription(before.flatMap { $0 > 0 ? $0 : nil }))，本次未核实并暂不计入")
+            }
+        }
+        return lines
+    }
+
+    private func changeTime(_ change: SeasonCountChange) -> String {
+        change.capturedAt.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    private func deleteChange() {
+        guard let change = pendingDeletion else { return }
+        pendingDeletion = nil
+        if let snapshot = snapshots.first(where: {
+            $0.sourceSeriesID == change.sourceSeriesID && $0.capturedAt == change.capturedAt
+        }) {
+            let previous = snapshot.isSeasonChangeHidden
+            snapshot.isSeasonChangeHidden = true
+            do {
+                try modelContext.saveAndNotifyCloudBackup()
+            } catch {
+                snapshot.isSeasonChangeHidden = previous
+                showError(error)
+                return
+            }
+        }
+    }
+
+    private func showError(_ error: Error) {
+        errorMessage = error.localizedDescription
+        showingError = true
+    }
+
+    private func countText(_ value: Int?, unit: String = "") -> String {
+        value.map { "\($0)\(unit)" } ?? "未记录"
     }
 }
 
@@ -2752,7 +2867,9 @@ struct AddSeriesView: View {
                     let metadataNotice = metadata.seasons.isEmpty
                         ? "已读取公开资料，请核对后保存。"
                         : "已读取公开资料和 \(metadata.seasons.count) 季分集信息，请核对后保存。"
-                    notice = [metadataNotice, coverNotice]
+                    let seasonNotice = metadata.seasonRefreshIssues.isEmpty
+                        ? nil : metadata.seasonRefreshIssues.joined(separator: "\n")
+                    notice = [metadataNotice, coverNotice, seasonNotice]
                         .compactMap { $0 }
                         .joined(separator: " ")
                     isFetching = false
@@ -2783,6 +2900,31 @@ struct AddSeriesView: View {
         }
     }
 
+    private func linkRelatedWork(_ target: SeriesRecord, to relatedToSeriesID: String) throws {
+        guard target.sourceSeriesID != relatedToSeriesID else { return }
+        let relatedDescriptor = FetchDescriptor<SeriesRecord>(
+            predicate: #Predicate<SeriesRecord> { $0.sourceSeriesID == relatedToSeriesID }
+        )
+        guard let relatedWork = try modelContext.fetch(relatedDescriptor).first else { return }
+        let groupKey = RelatedIPGroup.key(
+            existingKey: relatedWork.relatedIPKey,
+            sourceSeriesID: relatedWork.sourceSeriesID
+        )
+        if let previousKey = target.relatedIPKey?.nilIfBlank, previousKey != groupKey {
+            let previousGroupDescriptor = FetchDescriptor<SeriesRecord>(
+                predicate: #Predicate<SeriesRecord> { $0.relatedIPKey == previousKey }
+            )
+            for member in try modelContext.fetch(previousGroupDescriptor) {
+                member.relatedIPKey = groupKey
+                member.updatedAt = .now
+            }
+        }
+        relatedWork.relatedIPKey = groupKey
+        relatedWork.updatedAt = .now
+        target.relatedIPKey = groupKey
+        target.updatedAt = .now
+    }
+
     private func save() {
         guard let sourceURL = URLExtractor.firstURL(in: sourceURLText) else {
             errorMessage = "请先粘贴有效的红果分享链接。"
@@ -2795,8 +2937,18 @@ struct AddSeriesView: View {
         let canScheduleNextSeason = completionStatus != SeriesCompletionStatus.completed.rawValue
 
         do {
-            let record = try SeriesRecordLookup.existing(matching: identity, in: modelContext)
-            if let record {
+            if let record = try SeriesRecordLookup.existing(matching: identity, in: modelContext) {
+                if let relatedToSeriesID {
+                    guard record.sourceSeriesID != relatedToSeriesID else {
+                        errorMessage = "请选择另一部作品进行关联。"
+                        return
+                    }
+                    try linkRelatedWork(record, to: relatedToSeriesID)
+                    try modelContext.saveAndNotifyCloudBackup()
+                    onSaved()
+                    dismiss()
+                    return
+                }
                 record.createdAt = .now
                 try modelContext.saveAndNotifyCloudBackup()
                 RecentSeriesWidgetSnapshot.refresh(context: modelContext)
@@ -2817,41 +2969,16 @@ struct AddSeriesView: View {
                 return
             }
 
-            let sourceID = record?.sourceSeriesID ?? identity.sourceID
-            let target = record ?? SeriesRecord(
+            let sourceID = identity.sourceID
+            let target = SeriesRecord(
                 sourceSeriesID: sourceID,
                 title: cleanTitle,
                 sourceURL: cleanURL.nilIfBlank
             )
-            if record == nil {
-                modelContext.insert(target)
+            if let relatedToSeriesID {
+                try linkRelatedWork(target, to: relatedToSeriesID)
             }
-
-            if let relatedToSeriesID, sourceID != relatedToSeriesID {
-                let relatedDescriptor = FetchDescriptor<SeriesRecord>(
-                    predicate: #Predicate<SeriesRecord> { $0.sourceSeriesID == relatedToSeriesID }
-                )
-                if let relatedWork = try modelContext.fetch(relatedDescriptor).first {
-                    let groupKey = RelatedIPGroup.key(
-                        existingKey: relatedWork.relatedIPKey,
-                        sourceSeriesID: relatedWork.sourceSeriesID
-                    )
-                    relatedWork.relatedIPKey = groupKey
-                    relatedWork.updatedAt = .now
-                    if let previousKey = target.relatedIPKey?.trimmingCharacters(in: .whitespacesAndNewlines),
-                       !previousKey.isEmpty,
-                       previousKey != groupKey {
-                        let previousGroupDescriptor = FetchDescriptor<SeriesRecord>(
-                            predicate: #Predicate<SeriesRecord> { $0.relatedIPKey == previousKey }
-                        )
-                        for member in try modelContext.fetch(previousGroupDescriptor) {
-                            member.relatedIPKey = groupKey
-                            member.updatedAt = .now
-                        }
-                    }
-                    target.relatedIPKey = groupKey
-                }
-            }
+            modelContext.insert(target)
 
             target.sourceURL = SeriesLinkPolicy.primary(existing: target.sourceURL, incoming: cleanURL)
             target.title = cleanTitle
@@ -2874,9 +3001,7 @@ struct AddSeriesView: View {
             if let officialHeatScore { target.officialHeatScore = officialHeatScore }
             if let heat = officialHeatText.nilIfBlank { target.officialHeatText = heat }
             if let onlineDate { target.onlineDate = onlineDate }
-            if record == nil || completionStatus != SeriesCompletionStatus.unknown.rawValue {
-                target.completionStatus = completionStatus
-            }
+            target.completionStatus = completionStatus
             target.isSerializing = canScheduleNextSeason && isSerializing
             target.updatedAt = .now
 
@@ -2886,25 +3011,12 @@ struct AddSeriesView: View {
             personalDescriptor.fetchLimit = 1
             let personalRecords = try modelContext.fetch(personalDescriptor)
             if let personal = personalRecords.first(where: { $0.sourceSeriesID == sourceID }) {
-                if record == nil {
-                    personal.localShelfState = shelfState
-                    personal.viewingStatusChangedAt = shelfState == ShelfState.unstarted.rawValue ? nil : .now
-                    personal.followsUpdates = canScheduleNextSeason && followsUpdates
-                    personal.followedAt = personal.followsUpdates ? .now : nil
-                    personal.nextSeasonDate = canScheduleNextSeason ? nextSeasonDate : nil
-                    personal.nextSeasonDateUnknown = canScheduleNextSeason && nextSeasonDateUnknown
-                } else if canScheduleNextSeason, let nextSeasonDate {
-                    personal.nextSeasonDate = nextSeasonDate
-                    personal.nextSeasonDateUnknown = false
-                } else if canScheduleNextSeason && nextSeasonDateUnknown {
-                    personal.nextSeasonDate = nil
-                    personal.nextSeasonDateUnknown = true
-                } else if !canScheduleNextSeason {
-                    personal.followsUpdates = false
-                    personal.followedAt = nil
-                    personal.nextSeasonDate = nil
-                    personal.nextSeasonDateUnknown = false
-                }
+                personal.localShelfState = shelfState
+                personal.viewingStatusChangedAt = shelfState == ShelfState.unstarted.rawValue ? nil : .now
+                personal.followsUpdates = canScheduleNextSeason && followsUpdates
+                personal.followedAt = personal.followsUpdates ? .now : nil
+                personal.nextSeasonDate = canScheduleNextSeason ? nextSeasonDate : nil
+                personal.nextSeasonDateUnknown = canScheduleNextSeason && nextSeasonDateUnknown
                 if let personalRating { personal.myRating = RatingScale.normalized(personalRating) }
                 if !myReview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     personal.review = myReview.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2973,7 +3085,7 @@ struct AddSeriesView: View {
                 notification.isDateUnknown = true
                 notification.isRead = false
                 UpdateNotificationService.cancelAppointment(seriesID: sourceID)
-            } else if record == nil {
+            } else {
                 let notificationDescriptor = FetchDescriptor<UpdateNotificationRecord>(
                     predicate: #Predicate<UpdateNotificationRecord> { $0.sourceSeriesID == sourceID }
                 )
@@ -3017,6 +3129,16 @@ struct AddSeriesView: View {
                 }
 
                 season.title = metadataSeason.title ?? "第\(metadataSeason.seasonNumber)季"
+                if metadataSeason.isOfficialSeason {
+                    season.isManualSeason = false
+                    season.isUnverifiedSeason = false
+                } else if metadataSeason.isOfficialSearchVerified {
+                    season.isManualSeason = false
+                    season.isUnverifiedSeason = false
+                } else if detectedSeasons.isEmpty && includeFirstSeason {
+                    season.isManualSeason = true
+                    season.isUnverifiedSeason = false
+                }
                 season.episodeCount = metadataSeason.updatedEpisodeCount(existing: season.episodeCount)
                 season.sourceURL = metadataSeason.sourceURL ?? cleanURL.nilIfBlank ?? season.sourceURL
                 season.updatedAt = .now
@@ -3047,7 +3169,10 @@ struct AddSeriesView: View {
                 snapshot.officialHeatText = officialHeatText.nilIfBlank
                 if !importedSeasons.isEmpty {
                     snapshot.seasonCount = importedSeasons.count
-                    snapshot.episodeCount = importedSeasons.map(\.episodeCount).reduce(0, +)
+                    snapshot.episodeCount = SeasonCountComparison.episodeTotal(
+                        Dictionary(importedSeasons.map { ($0.seasonNumber, $0.updatedEpisodeCount(existing: 0)) },
+                                   uniquingKeysWith: { first, _ in first })
+                    )
                 }
                 modelContext.insert(snapshot)
             }

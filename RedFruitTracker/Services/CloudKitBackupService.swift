@@ -79,6 +79,8 @@ struct SeasonBackupRecord: Codable, Equatable, Sendable {
     let seasonNumber: Int
     let title: String
     let episodeCount: Int
+    let isUnverifiedSeason: Bool?
+    let isManualSeason: Bool?
     let sourceURL: String?
     let myRating: Double?
     let review: String
@@ -90,6 +92,8 @@ struct SeasonBackupRecord: Codable, Equatable, Sendable {
         seasonNumber = value.seasonNumber
         title = value.title
         episodeCount = value.episodeCount
+        isUnverifiedSeason = value.isUnverifiedSeason
+        isManualSeason = value.isManualSeason
         sourceURL = value.sourceURL
         myRating = value.myRating
         review = value.review
@@ -163,6 +167,8 @@ struct OfficialSnapshotBackupRecord: Codable, Equatable, Sendable {
     let reviewCount: Int?
     let seasonCount: Int?
     let episodeCount: Int?
+    let seasonCountComparisonData: Data?
+    let isSeasonChangeHidden: Bool?
 
     init(
         sourceSeriesID: String,
@@ -175,7 +181,9 @@ struct OfficialSnapshotBackupRecord: Codable, Equatable, Sendable {
         favoriteCount: Int? = nil,
         reviewCount: Int? = nil,
         seasonCount: Int? = nil,
-        episodeCount: Int? = nil
+        episodeCount: Int? = nil,
+        seasonCountComparisonData: Data? = nil,
+        isSeasonChangeHidden: Bool? = nil
     ) {
         self.sourceSeriesID = sourceSeriesID
         self.capturedAt = capturedAt
@@ -188,6 +196,8 @@ struct OfficialSnapshotBackupRecord: Codable, Equatable, Sendable {
         self.reviewCount = reviewCount
         self.seasonCount = seasonCount
         self.episodeCount = episodeCount
+        self.seasonCountComparisonData = seasonCountComparisonData
+        self.isSeasonChangeHidden = isSeasonChangeHidden
     }
 
     init(_ value: OfficialSnapshot) {
@@ -202,7 +212,9 @@ struct OfficialSnapshotBackupRecord: Codable, Equatable, Sendable {
             favoriteCount: value.favoriteCount,
             reviewCount: value.reviewCount,
             seasonCount: value.seasonCount,
-            episodeCount: value.episodeCount
+            episodeCount: value.episodeCount,
+            seasonCountComparisonData: value.seasonCountComparisonData,
+            isSeasonChangeHidden: value.isSeasonChangeHidden
         )
     }
 
@@ -218,7 +230,10 @@ struct OfficialSnapshotBackupRecord: Codable, Equatable, Sendable {
             favoriteCount: favoriteCount ?? other.favoriteCount,
             reviewCount: reviewCount ?? other.reviewCount,
             seasonCount: seasonCount ?? other.seasonCount,
-            episodeCount: episodeCount ?? other.episodeCount
+            episodeCount: episodeCount ?? other.episodeCount,
+            seasonCountComparisonData: seasonCountComparisonData ?? other.seasonCountComparisonData,
+            isSeasonChangeHidden: (isSeasonChangeHidden == true || other.isSeasonChangeHidden == true)
+                ? true : (isSeasonChangeHidden ?? other.isSeasonChangeHidden)
         )
     }
 }
@@ -502,6 +517,8 @@ struct LibraryBackupArchive: Codable, Equatable, Sendable {
             )
             record.title = value.title
             record.episodeCount = value.episodeCount
+            record.isUnverifiedSeason = value.isUnverifiedSeason ?? record.isUnverifiedSeason
+            record.isManualSeason = value.isManualSeason ?? record.isManualSeason
             record.sourceURL = value.sourceURL
             record.myRating = value.myRating
             record.review = value.review
@@ -588,6 +605,10 @@ struct LibraryBackupArchive: Codable, Equatable, Sendable {
             record.reviewCount = value.reviewCount
             record.seasonCount = value.seasonCount
             record.episodeCount = value.episodeCount
+            record.seasonCountComparisonData = value.seasonCountComparisonData
+                ?? existing.compactMap(\.seasonCountComparisonData).first
+            record.isSeasonChangeHidden = value.isSeasonChangeHidden
+                ?? existing.compactMap(\.isSeasonChangeHidden).first
             if existing.isEmpty { context.insert(record) }
         }
         var existingInbox = Dictionary(
