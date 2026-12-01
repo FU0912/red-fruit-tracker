@@ -59,7 +59,7 @@ private struct FolderImporterProbeView: View {
         .navigationTitle("SwiftUI 文件夹探针")
         .fileImporter(
             isPresented: $showImporter,
-            allowedContentTypes: [.directory],
+            allowedContentTypes: [.folder],
             allowsMultipleSelection: false,
             onCompletion: handleImportResult,
             onCancellation: handleCancellation
