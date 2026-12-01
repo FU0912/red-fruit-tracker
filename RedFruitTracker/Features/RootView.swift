@@ -35,6 +35,7 @@ extension Notification.Name {
 struct RootView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
+    private let metadataRefresh = BackgroundMetadataRefresh.shared
     @AppStorage("redFruitTracker.lastFileBackupTimestamp") private var lastFileBackupTimestamp = 0.0
     @AppStorage(AutomaticFileBackupService.statusKey) private var automaticBackupStatus = "尚未设置备份目录"
     @AppStorage("redFruitTracker.automaticFileBackupFailureAcknowledged") private var acknowledgedAutomaticBackupFailure = ""
@@ -175,6 +176,17 @@ struct RootView: View {
             defaultFilename: backupExportFilename,
             onCompletion: finishManualBackupExport
         )
+        .alert(metadataRefresh.report?.title ?? "更新结果", isPresented: Binding(
+            get: { metadataRefresh.report != nil && scenePhase == .active },
+            set: { if !$0 { metadataRefresh.dismissReport() } }
+        ), presenting: metadataRefresh.report) { report in
+            if !report.errors.isEmpty {
+                Button("复制错误") { UIPasteboard.general.string = report.copyText }
+            }
+            Button("确定", role: .cancel) {}
+        } message: { report in
+            Text(report.message)
+        }
         .alert("文件备份与恢复", isPresented: Binding(
             get: { fileBackupFeedback != nil },
             set: {
@@ -501,7 +513,6 @@ private struct LibraryView: View {
                             searchText: $searchText,
                             isRefreshing: refresh.isRunning,
                             progress: refresh.progress,
-                            refreshStatus: refresh.status,
                             isStopping: refresh.isStopping,
                             onCancel: refresh.stop,
                             onRefreshAll: { refresh.start(in: modelContext) },
@@ -520,7 +531,6 @@ private struct LibraryView: View {
                             searchText: $searchText,
                             isRefreshing: refresh.isRunning,
                             progress: refresh.progress,
-                            refreshStatus: refresh.status,
                             isStopping: refresh.isStopping,
                             onCancel: refresh.stop,
                             onRefreshAll: { refresh.start(in: modelContext) },
@@ -725,7 +735,6 @@ private struct LibraryHeader: View {
     @Binding var searchText: String
     let isRefreshing: Bool
     let progress: BatchRefreshProgress
-    let refreshStatus: String
     let isStopping: Bool
     let onCancel: () -> Void
     let onRefreshAll: () -> Void
@@ -811,13 +820,6 @@ private struct LibraryHeader: View {
                 }
                 .font(.subheadline)
 
-            }
-
-            if !isRefreshing, !refreshStatus.isEmpty {
-                Text(refreshStatus)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("background-refresh-status")
             }
 
             HStack(spacing: 8) {
@@ -1001,7 +1003,7 @@ private struct SeriesCard: View {
                             WorkMetric(
                                 id: "series-card-season-count",
                                 label: "季数",
-                                    value: "\(series.manualSeasonCount ?? seasons.count)季",
+                                value: "\(max(series.manualSeasonCount ?? 0, seasons.count))季",
                                 tint: .teal,
                                 symbol: "square.stack.3d.up.fill"
                             )
@@ -2998,11 +3000,7 @@ struct AddSeriesView: View {
                 }
 
                 season.title = metadataSeason.title ?? "第\(metadataSeason.seasonNumber)季"
-                season.episodeCount = SeasonEpisodeCount.latest(
-                    existing: season.episodeCount,
-                    reported: metadataSeason.episodeCount,
-                    observed: metadataSeason.episodes.count
-                )
+                season.episodeCount = metadataSeason.updatedEpisodeCount(existing: season.episodeCount)
                 season.sourceURL = metadataSeason.sourceURL ?? cleanURL.nilIfBlank ?? season.sourceURL
                 season.updatedAt = .now
 

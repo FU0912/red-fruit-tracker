@@ -2,7 +2,7 @@ import Foundation
 import SwiftData
 
 enum MetadataRefreshOutcome {
-    case updated
+    case updated(issues: [String])
     case alreadyRunning
     case removed
 }
@@ -19,10 +19,34 @@ enum MetadataRefreshService {
         guard let sourceURL = series.sourceURL,
               let url = URL(string: sourceURL),
               ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
-            throw PublicMetadataError.unsupportedURL
+            throw MetadataRefreshError(step: "检查作品链接", error: PublicMetadataError.unsupportedURL)
         }
 
-        let metadata = try await PublicMetadataService.shared.fetch(from: url)
+        let knownLinks: [Int: String]
+        do {
+            let storedSeasons = try context.fetch(FetchDescriptor<SeasonRecord>(
+                predicate: #Predicate<SeasonRecord> { $0.sourceSeriesID == sourceID }
+            ))
+            knownLinks = Dictionary(storedSeasons.compactMap { season in
+                season.sourceURL.map { (season.seasonNumber, $0) }
+            }, uniquingKeysWith: { first, _ in first })
+        } catch {
+            throw MetadataRefreshError(step: "读取本地季集", error: error)
+        }
+        let metadata = try await PublicMetadataService.shared.fetch(from: url, refresh: true, knownSeasonLinks: knownLinks)
+        do {
+            return try await apply(metadata, to: series, in: context)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as MetadataRefreshError {
+            throw error
+        } catch {
+            throw MetadataRefreshError(step: "读取本地作品资料", error: error)
+        }
+    }
+
+    private static func apply(_ metadata: PublicSeriesMetadata, to series: SeriesRecord, in context: ModelContext) async throws -> MetadataRefreshOutcome {
+        let sourceID = series.sourceSeriesID
         try Task.checkCancellation()
         guard series.modelContext != nil, !series.isDeleted else { return .removed }
 
@@ -116,11 +140,7 @@ enum MetadataRefreshService {
                 seasonsByNumber[metadataSeason.seasonNumber] = season
             }
             if season.title.isEmpty { season.title = metadataSeason.title ?? "第\(metadataSeason.seasonNumber)季" }
-            season.episodeCount = SeasonEpisodeCount.latest(
-                existing: season.episodeCount,
-                reported: metadataSeason.episodeCount,
-                observed: metadataSeason.episodes.count
-            )
+            season.episodeCount = metadataSeason.updatedEpisodeCount(existing: season.episodeCount)
             season.sourceURL = metadataSeason.sourceURL ?? season.sourceURL ?? series.sourceURL
             season.updatedAt = .now
 
@@ -141,14 +161,19 @@ enum MetadataRefreshService {
             }
         }
 
-        upsertSnapshot(for: sourceID, metadata: metadata, previous: previousSnapshot, in: context)
-        try context.saveAndNotifyCloudBackup()
-        return .updated
+        upsertSnapshot(for: sourceID, metadata: metadata, storedSeasons: Array(seasonsByNumber.values), previous: previousSnapshot, in: context)
+        do {
+            try context.saveAndNotifyCloudBackup()
+        } catch {
+            throw MetadataRefreshError(step: "保存公开资料与季集", error: error)
+        }
+        return .updated(issues: metadata.seasonRefreshIssues)
     }
 
     private static func upsertSnapshot(
         for sourceID: String,
         metadata: PublicSeriesMetadata,
+        storedSeasons: [SeasonRecord],
         previous: OfficialSnapshot?,
         in context: ModelContext
     ) {
@@ -159,9 +184,9 @@ enum MetadataRefreshService {
         let unchangedHeat = metadata.officialHeatScore == nil || previous?.officialHeatScore == metadata.officialHeatScore
         let unchangedHeatText = metadata.officialHeatText?.isEmpty != false
             || previous?.officialHeatText == metadata.officialHeatText
-        let expectedSeasonCount = hasSeasonCounts ? metadata.seasons.count : nil
+        let expectedSeasonCount = hasSeasonCounts ? storedSeasons.count : nil
         let expectedEpisodeCount = hasSeasonCounts
-            ? metadata.seasons.map(\.episodeCount).reduce(0, +)
+            ? storedSeasons.map(\.episodeCount).reduce(0, +)
             : nil
         let unchangedSeasonCounts = !hasSeasonCounts
             || (previous?.seasonCount == expectedSeasonCount && previous?.episodeCount == expectedEpisodeCount)

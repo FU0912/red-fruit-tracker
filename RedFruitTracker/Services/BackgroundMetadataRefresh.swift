@@ -4,6 +4,23 @@ import Observation
 import SwiftData
 import UIKit
 
+struct MetadataRefreshReport {
+    let title: String
+    let summary: String
+    let errors: [String]
+
+    var message: String {
+        guard !errors.isEmpty else { return summary }
+        let preview = errors.prefix(2).joined(separator: "\n")
+        let remaining = errors.count > 2 ? "\n其余详情可通过「复制错误」查看。" : ""
+        return "\(summary)\n\n\(preview)\(remaining)"
+    }
+
+    var copyText: String {
+        (["漫剧记录 · \(title)", summary] + errors).joined(separator: "\n")
+    }
+}
+
 @MainActor
 @Observable
 final class BackgroundMetadataRefresh {
@@ -19,6 +36,7 @@ final class BackgroundMetadataRefresh {
         let ids: [String]
         let skipped: Int
         var progress: BatchRefreshProgress
+        var errors: [String]?
 
         init(ids: [String], skipped: Int) {
             self.ids = ids
@@ -30,7 +48,7 @@ final class BackgroundMetadataRefresh {
     private(set) var progress = BatchRefreshProgress(total: 0)
     private(set) var isRunning = false
     private(set) var isStopping = false
-    private(set) var status = UserDefaults.standard.string(forKey: BackgroundMetadataRefresh.statusKey) ?? ""
+    private(set) var report: MetadataRefreshReport?
 
     @ObservationIgnored private var batch: Batch? {
         didSet {
@@ -43,13 +61,13 @@ final class BackgroundMetadataRefresh {
     @ObservationIgnored private var pendingRequest: String?
 
     private init() {
+        UserDefaults.standard.removeObject(forKey: Self.statusKey)
         if let data = UserDefaults.standard.data(forKey: Self.batchKey),
            let batch = try? JSONDecoder().decode(Batch.self, from: data),
            batch.progress.total == batch.ids.count,
            batch.progress.completed >= 0, batch.progress.completed <= batch.ids.count {
             self.batch = batch
             progress = batch.progress
-            setStatus("更新待续 · \(progress.completed)/\(progress.total) 部")
         }
     }
 
@@ -76,6 +94,7 @@ final class BackgroundMetadataRefresh {
 
     func start(in context: ModelContext) {
         guard !isRunning else { return }
+        report = nil
         if ProcessInfo.processInfo.arguments.contains("--ui-testing-refresh") {
             isRunning = true
             isStopping = false
@@ -94,12 +113,11 @@ final class BackgroundMetadataRefresh {
                 progress = batch.progress
             }
         } catch {
-            setStatus("准备更新失败：\(error.localizedDescription)")
+            report = preparationFailure(error)
             return
         }
 
         isRunning = true
-        setStatus("正在启动更新")
         if #available(iOS 26, *), submitContinuedTask(in: context) { return }
         runWithShortBackgroundTime(in: context)
     }
@@ -119,7 +137,7 @@ final class BackgroundMetadataRefresh {
         if let pendingRequest {
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: pendingRequest)
             resetRunState()
-            setStatus("已停止更新 · \(progress.completed)/\(progress.total) 部")
+            report = MetadataRefreshReport(title: "已停止更新", summary: progressSummary(skipped: 0), errors: [])
             scheduleNextRun()
         } else {
             operation?.cancel()
@@ -195,7 +213,7 @@ final class BackgroundMetadataRefresh {
                 batch = try makeBatch(in: context, scheduled: true)
             }
         } catch {
-            setStatus("准备更新失败：\(error.localizedDescription)")
+            report = preparationFailure(error)
             task.setTaskCompleted(success: false)
             scheduleNextRun()
             return
@@ -229,15 +247,16 @@ final class BackgroundMetadataRefresh {
             } catch is CancellationError {
                 // Each completed record was saved before the batch checkpoint.
             } catch {
-                failure = error.localizedDescription
+                failure = MetadataRefreshError(step: "读取书架或恢复更新进度", error: error).localizedDescription
             }
 
             if let failure {
-                setStatus("更新已暂停 · \(failure)")
-            } else if batch != nil {
-                setStatus("更新待续 · \(progress.completed)/\(progress.total) 部")
-            } else if !success {
-                setStatus("已停止更新 · \(progress.completed)/\(progress.total) 部")
+                report = MetadataRefreshReport(
+                    title: "更新已暂停", summary: progressSummary(skipped: batch?.skipped ?? 0),
+                    errors: (batch?.errors ?? []) + [failure]
+                )
+            } else if batch == nil && !success {
+                report = MetadataRefreshReport(title: "已停止更新", summary: progressSummary(skipped: 0), errors: [])
             }
             resetRunState()
             scheduleNextRun()
@@ -254,30 +273,40 @@ final class BackgroundMetadataRefresh {
         for id in current.ids.dropFirst(current.progress.completed) {
             try Task.checkCancellation()
             guard var checkpoint = batch else { return false }
-            var updated = false
+            var errors: [String] = []
+            let title = byID[id]?.title ?? id
             if let record = byID[id], !record.isDeleted {
                 do {
                     switch try await MetadataRefreshService.refresh(record, in: context) {
-                    case .updated: updated = true
-                    case .alreadyRunning, .removed: break
+                    case .updated(let issues): errors = issues
+                    case .alreadyRunning: errors = ["启动更新 · 此作品正在更新。"]
+                    case .removed: errors = ["保存更新 · 此作品已从书架移除。"]
                     }
                 } catch {
                     try Task.checkCancellation()
                     if error is CancellationError { throw error }
+                    errors = [error.localizedDescription]
                 }
+            } else {
+                errors = ["读取本地作品 · 此作品已从书架移除。"]
             }
             guard batch != nil else { return false }
 
-            checkpoint.progress.record(success: updated)
+            checkpoint.progress.record(success: errors.isEmpty)
+            if !errors.isEmpty {
+                checkpoint.errors = (checkpoint.errors ?? []) + ["《\(title)》\n" + errors.joined(separator: "\n")]
+            }
             progress = checkpoint.progress
             batch = checkpoint
             onProgress?(progress)
         }
 
+        var errors = batch?.errors ?? []
+        let unlogged = progress.failed - errors.count
+        if unlogged > 0 { errors.append("旧版本续跑的 \(unlogged) 部失败作品没有诊断记录。") }
         batch = nil
         UserDefaults.standard.removeObject(forKey: Self.cursorKey)
-        let skipped = current.skipped > 0 ? " · 跳过无链接 \(current.skipped) 部" : ""
-        setStatus("更新完成 · 成功 \(progress.succeeded) 部 · 失败 \(progress.failed) 部" + skipped)
+        report = MetadataRefreshReport(title: "更新完成", summary: progressSummary(skipped: current.skipped), errors: errors)
         RecentSeriesWidgetSnapshot.refresh(context: context)
         return true
     }
@@ -293,7 +322,9 @@ final class BackgroundMetadataRefresh {
             return item.sourceSeriesID
         }
         guard !ids.isEmpty else {
-            setStatus("没有带网页链接的作品可更新")
+            if !scheduled {
+                report = MetadataRefreshReport(title: "没有可更新的作品", summary: "书架中暂无带网页链接的作品。", errors: [])
+            }
             return nil
         }
         // Resume the interrupted sweep once for databases from builds using the old cursor.
@@ -321,8 +352,19 @@ final class BackgroundMetadataRefresh {
         isStopping = false
     }
 
-    private func setStatus(_ value: String) {
-        status = value
-        UserDefaults.standard.set(value, forKey: Self.statusKey)
+    func dismissReport() {
+        report = nil
+    }
+
+    private func progressSummary(skipped: Int) -> String {
+        let summary = "已处理 \(progress.completed) 部 · 成功 \(progress.succeeded) 部 · 失败 \(progress.failed) 部"
+        return skipped > 0 ? "\(summary) · 跳过无链接 \(skipped) 部" : summary
+    }
+
+    private func preparationFailure(_ error: Error) -> MetadataRefreshReport {
+        MetadataRefreshReport(
+            title: "准备更新失败", summary: "本次更新尚未开始。",
+            errors: [MetadataRefreshError(step: "读取书架", error: error).localizedDescription]
+        )
     }
 }
