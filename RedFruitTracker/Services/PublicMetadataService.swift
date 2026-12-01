@@ -2020,7 +2020,8 @@ enum HTMLMetadata {
             episodeCount: episodeCount > 0 ? episodeCount : observedCount,
             sourceURL: sourceURL,
             episodes: episodes,
-            isEpisodeCountEstimated: !hasPublishedCount
+            isEpisodeCountEstimated: !hasPublishedCount,
+            isOfficialSeason: true
         )
     }
 
