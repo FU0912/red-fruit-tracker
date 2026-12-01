@@ -149,8 +149,9 @@ enum RelatedScreenshotImage {
     static func attachment(from provider: NSItemProvider) async throws -> RelatedScreenshotAttachment {
         if provider.canLoadObject(ofClass: PHLivePhoto.self) {
             let livePhoto: PHLivePhoto = try await withCheckedThrowingContinuation { continuation in
-                _ = provider.loadObject(ofClass: PHLivePhoto.self) { photo, error in
-                    if let photo {
+                let objectClass: any NSItemProviderReading.Type = PHLivePhoto.self
+                _ = provider.loadObject(ofClass: objectClass) { object, error in
+                    if let photo = object as? PHLivePhoto {
                         continuation.resume(returning: photo)
                     } else {
                         continuation.resume(throwing: error ?? RelatedScreenshotImageError.invalidImage)
