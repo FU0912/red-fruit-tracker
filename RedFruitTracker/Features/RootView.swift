@@ -161,7 +161,10 @@ struct RootView: View {
             BackupDocumentPicker { result in
                 Task { @MainActor in
                     isImportingBackup = false
-                    importBackup(result)
+                    importBackup(result.flatMap { urls in
+                        guard let url = urls.first else { return .failure(CocoaError(.fileNoSuchFile)) }
+                        return .success(url)
+                    })
                 }
             }
         }

@@ -3,7 +3,8 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct BackupDocumentPicker: UIViewControllerRepresentable {
-    let onResult: (Result<URL, Error>) -> Void
+    var allowsMultipleSelection = false
+    let onResult: (Result<[URL], Error>) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onResult: onResult)
@@ -12,7 +13,7 @@ struct BackupDocumentPicker: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
         picker.delegate = context.coordinator
-        picker.allowsMultipleSelection = false
+        picker.allowsMultipleSelection = allowsMultipleSelection
         picker.shouldShowFileExtensions = true
         return picker
     }
@@ -20,18 +21,18 @@ struct BackupDocumentPicker: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        private let onResult: (Result<URL, Error>) -> Void
+        private let onResult: (Result<[URL], Error>) -> Void
 
-        init(onResult: @escaping (Result<URL, Error>) -> Void) {
+        init(onResult: @escaping (Result<[URL], Error>) -> Void) {
             self.onResult = onResult
         }
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            guard let url = urls.first else {
+            guard !urls.isEmpty else {
                 onResult(.failure(CocoaError(.fileNoSuchFile)))
                 return
             }
-            onResult(.success(url))
+            onResult(.success(urls))
         }
 
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {

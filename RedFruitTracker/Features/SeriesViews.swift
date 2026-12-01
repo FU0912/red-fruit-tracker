@@ -1,5 +1,6 @@
 import Foundation
 import PhotosUI
+import QuickLook
 import SwiftData
 import SwiftUI
 import UIKit
@@ -125,11 +126,6 @@ struct SeriesDetailView: View {
         }
         .task {
             ensurePersonalRecord()
-            if selectedSeasonNumber == nil {
-                let currentSeason = personalRecord?.currentSeasonNumber
-                selectedSeasonNumber = seasons.first(where: { $0.seasonNumber == currentSeason })?.seasonNumber
-                    ?? seasons.first?.seasonNumber
-            }
             if let personalRecord,
                personalRecord.nextSeasonDate != nil || personalRecord.nextSeasonDateUnknown == true {
                 updateAppointmentNotification(for: personalRecord, date: personalRecord.nextSeasonDate)
@@ -495,7 +491,11 @@ struct SeriesDetailView: View {
     }
 
     private func personalSection() -> some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let seasonNumbers = availableSeasonNumbers
+        let selection = seasonSelection(from: seasonNumbers)
+        let episodeCount = seasons.first { $0.seasonNumber == selection.wrappedValue }?.episodeCount ?? 0
+
+        return VStack(alignment: .leading, spacing: 14) {
             SectionTitle(title: "我的评分与点评", symbol: "number.circle")
                 .foregroundStyle(.white)
 
@@ -536,13 +536,13 @@ struct SeriesDetailView: View {
                         }
                         .frame(minHeight: 48)
 
-                        if let selectedSeasonRecord {
+                        if !seasonNumbers.isEmpty {
                             Divider().overlay(.white.opacity(0.12))
                             LabeledContent("选择季数") {
-                                Picker("选择季数", selection: $selectedSeasonNumber) {
-                                    ForEach(seasons, id: \.seasonNumber) { season in
-                                        Text("第\(season.seasonNumber)季")
-                                            .tag(Optional(season.seasonNumber))
+                                Picker("选择季数", selection: selection) {
+                                    ForEach(seasonNumbers, id: \.self) { number in
+                                        Text("第\(number)季")
+                                            .tag(number)
                                     }
                                 }
                                 .labelsHidden()
@@ -552,11 +552,10 @@ struct SeriesDetailView: View {
                             .frame(minHeight: 48)
                             Divider().overlay(.white.opacity(0.12))
                             LabeledContent("本季集数") {
-                                Text(selectedSeasonRecord.episodeCount > 0
-                                     ? "\(selectedSeasonRecord.episodeCount)集"
-                                     : "待读取")
+                                Text(episodeCount > 0 ? "\(episodeCount)集" : "待读取")
                                     .foregroundStyle(.white.opacity(0.84))
                                     .monospacedDigit()
+                                    .accessibilityIdentifier("detail-season-episode-count")
                             }
                             .frame(minHeight: 44)
                         } else {
@@ -721,9 +720,18 @@ struct SeriesDetailView: View {
         )
     }
 
-    private var selectedSeasonRecord: SeasonRecord? {
-        guard let selectedSeasonNumber else { return nil }
-        return seasons.first { $0.seasonNumber == selectedSeasonNumber }
+    private var availableSeasonNumbers: [Int] {
+        let recorded = Set(seasons.map(\.seasonNumber))
+        let manualCount = min(max(series.manualSeasonCount ?? 0, 0), 999)
+        return recorded.union((0..<manualCount).map { $0 + 1 }).sorted()
+    }
+
+    private func seasonSelection(from numbers: [Int]) -> Binding<Int> {
+        Binding {
+            if let selectedSeasonNumber, numbers.contains(selectedSeasonNumber) { return selectedSeasonNumber }
+            if let current = personalRecord?.currentSeasonNumber, numbers.contains(current) { return current }
+            return numbers.first ?? 1
+        } set: { selectedSeasonNumber = $0 }
     }
 
     private var isSerializingBinding: Binding<Bool> {
@@ -927,57 +935,70 @@ private struct RelatedScreenshotSection: View {
 
     let series: SeriesRecord
 
-    @State private var pickerItems: [PhotosPickerItem] = []
+    @State private var isChoosingSource = false
+    @State private var isPickingPhotos = false
+    @State private var isPickingFiles = false
     @State private var isShowingViewer = false
     @State private var viewerIndex = 0
     @State private var notice: String?
     @State private var isImporting = false
 
     var body: some View {
+        let attachments = screenshotAttachments
         VStack(alignment: .leading, spacing: 12) {
-            header
-            content
+            header(hasAttachments: !attachments.isEmpty)
+            content(attachments)
         }
         .accessibilityIdentifier("related-screenshot-section")
-        .sheet(isPresented: $isShowingViewer) {
-            let data = screenshotData
-            let images = data.compactMap(RelatedScreenshotImage.image(from:))
-            if !images.isEmpty {
-                RelatedScreenshotViewer(
-                    images: images,
-                    data: data,
-                    selectedIndex: $viewerIndex,
-                    onSave: saveToPhotos,
-                    onDelete: deleteScreenshot(at:)
-                )
+        .confirmationDialog("添加相关截图", isPresented: $isChoosingSource, titleVisibility: .visible) {
+            Button("从相册选取") { isPickingPhotos = true }
+            Button("从文件选取") { isPickingFiles = true }
+        }
+        .sheet(isPresented: $isPickingPhotos) {
+            RelatedScreenshotPhotoPicker(selectionLimit: RelatedScreenshotImage.maximumCount - attachments.count) { providers in
+                isPickingPhotos = false
+                guard !providers.isEmpty else { return }
+                startImport(providers, load: RelatedScreenshotImage.attachment(from:))
             }
+            .ignoresSafeArea()
+        }
+        .sheet(isPresented: $isPickingFiles) {
+            BackupDocumentPicker(allowsMultipleSelection: true) { result in
+                isPickingFiles = false
+                switch result {
+                case .success(let urls):
+                    startImport(urls) { url in
+                        try await Task.detached(priority: .userInitiated) {
+                            try RelatedScreenshotAttachment.readFile(at: url)
+                        }.value
+                    }
+                case .failure(let error):
+                    if (error as? CocoaError)?.code != .userCancelled { notice = error.localizedDescription }
+                }
+            }
+        }
+        .sheet(isPresented: $isShowingViewer) {
+            RelatedScreenshotViewer(
+                attachments: screenshotAttachments,
+                selectedIndex: $viewerIndex,
+                onDelete: deleteScreenshot(at:)
+            )
         }
         .alert("相关截图", isPresented: noticeBinding) {
             Button("好", role: .cancel) { notice = nil }
         } message: {
             Text(notice ?? "")
         }
-        .onChange(of: pickerItems) { _, items in
-            guard !items.isEmpty, !isImporting else { return }
-            isImporting = true
-            Task { await importScreenshots(items) }
-        }
     }
 
-    private var header: some View {
+    private func header(hasAttachments: Bool) -> some View {
         HStack {
             Text("相关截图")
                 .font(.title3.weight(.bold))
                 .foregroundStyle(.white)
             Spacer()
-            if !screenshotData.isEmpty {
-                PhotosPicker(
-                    selection: $pickerItems,
-                    maxSelectionCount: RelatedScreenshotImage.maximumCount,
-                    selectionBehavior: .ordered,
-                    matching: .any(of: [.images, .livePhotos]),
-                    preferredItemEncoding: .current
-                ) {
+            if hasAttachments {
+                Button(action: chooseSource) {
                     Label("添加", systemImage: "photo.badge.plus")
                         .font(.subheadline.weight(.medium))
                 }
@@ -989,10 +1010,10 @@ private struct RelatedScreenshotSection: View {
     }
 
     @ViewBuilder
-    private var content: some View {
-        if !screenshotData.isEmpty {
+    private func content(_ attachments: [RelatedScreenshotAttachment]) -> some View {
+        if !attachments.isEmpty {
             RelatedScreenshotStrip(
-                images: screenshotData,
+                attachments: attachments,
                 onSelect: { index in
                     viewerIndex = index
                     isShowingViewer = true
@@ -1001,13 +1022,7 @@ private struct RelatedScreenshotSection: View {
             )
             .frame(height: RelatedScreenshotStrip.thumbnailSize.height)
         } else {
-            PhotosPicker(
-                selection: $pickerItems,
-                maxSelectionCount: RelatedScreenshotImage.maximumCount,
-                selectionBehavior: .ordered,
-                matching: .any(of: [.images, .livePhotos]),
-                preferredItemEncoding: .current
-            ) {
+            Button(action: chooseSource) {
                 VStack(spacing: 8) {
                     Image(systemName: "photo.badge.plus")
                         .font(.title3)
@@ -1024,8 +1039,8 @@ private struct RelatedScreenshotSection: View {
         }
     }
 
-    private var screenshotData: [Data] {
-        RelatedScreenshotImage.images(from: series.relatedScreenshotData)
+    private var screenshotAttachments: [RelatedScreenshotAttachment] {
+        RelatedScreenshotImage.attachments(from: series.relatedScreenshotData)
     }
 
     private var noticeBinding: Binding<Bool> {
@@ -1035,36 +1050,54 @@ private struct RelatedScreenshotSection: View {
         )
     }
 
-    private func importScreenshots(_ items: [PhotosPickerItem]) async {
-        defer {
-            pickerItems = []
-            isImporting = false
-        }
-        do {
-            let availableSlots = RelatedScreenshotImage.maximumCount - screenshotData.count
-            guard availableSlots > 0 else {
-                notice = "相关截图已达上限。"
-                return
-            }
-            var addedImages: [Data] = []
-            for item in items {
-                guard let data = try await item.loadTransferable(type: Data.self),
-                      let normalizedData = await RelatedScreenshotImage.normalizedData(from: data) else {
-                    continue
-                }
-                addedImages.append(normalizedData)
-                if addedImages.count == availableSlots { break }
-            }
-            guard !addedImages.isEmpty else { throw RelatedScreenshotImageError.invalidImage }
-            let images = Array((screenshotData + addedImages).prefix(RelatedScreenshotImage.maximumCount))
-            try saveScreenshotOrder(images)
-        } catch {
-            notice = error.localizedDescription
+    private func chooseSource() {
+        if screenshotAttachments.count >= RelatedScreenshotImage.maximumCount {
+            notice = "每部作品最多添加 \(RelatedScreenshotImage.maximumCount) 项相关截图和文件。"
+        } else {
+            isChoosingSource = true
         }
     }
 
-    private func moveScreenshot(from index: Int, to destination: Int, expectedOrder: [Data]) -> Bool {
-        var images = screenshotData
+    private func startImport<Item>(
+        _ items: [Item],
+        load: @escaping @MainActor (Item) async throws -> RelatedScreenshotAttachment
+    ) {
+        guard !items.isEmpty, !isImporting else { return }
+        isImporting = true
+        Task { @MainActor in
+            defer { isImporting = false }
+            let existing = screenshotAttachments
+            let availableSlots = RelatedScreenshotImage.maximumCount - existing.count
+            var remainingSize = RelatedScreenshotAttachment.maximumFilesSize - existing.reduce(0) { $0 + $1.fileSize }
+            var added: [RelatedScreenshotAttachment] = []
+            var failure: String?
+            for item in items {
+                guard added.count < availableSlots else {
+                    failure = failure ?? "已达到相关截图和文件的数量上限。"
+                    break
+                }
+                do {
+                    let attachment = try await load(item)
+                    guard attachment.fileSize <= remainingSize else { throw RelatedScreenshotImageError.filesTooLarge }
+                    added.append(attachment)
+                    remainingSize -= attachment.fileSize
+                } catch {
+                    failure = failure ?? error.localizedDescription
+                }
+            }
+            do {
+                if !added.isEmpty { try saveScreenshotOrder(screenshotAttachments + added) }
+                if let failure {
+                    notice = added.isEmpty ? failure : "已添加 \(added.count) 项。部分项目未导入：\(failure)"
+                }
+            } catch {
+                notice = error.localizedDescription
+            }
+        }
+    }
+
+    private func moveScreenshot(from index: Int, to destination: Int, expectedOrder: [RelatedScreenshotAttachment]) -> Bool {
+        var images = screenshotAttachments
         guard images == expectedOrder,
               images.indices.contains(index), images.indices.contains(destination) else { return false }
         guard index != destination else { return true }
@@ -1079,10 +1112,8 @@ private struct RelatedScreenshotSection: View {
         }
     }
 
-    private func saveScreenshotOrder(_ images: [Data]) throws {
-        guard let archive = RelatedScreenshotImage.archivedData(from: images) else {
-            throw CocoaError(.fileWriteUnknown)
-        }
+    private func saveScreenshotOrder(_ images: [RelatedScreenshotAttachment]) throws {
+        let archive = try RelatedScreenshotImage.archivedData(from: images)
         let previousArchive = series.relatedScreenshotData
         series.relatedScreenshotData = archive
         do {
@@ -1094,23 +1125,47 @@ private struct RelatedScreenshotSection: View {
     }
 
     private func deleteScreenshot(at index: Int) {
-        var images = screenshotData
+        var images = screenshotAttachments
         guard images.indices.contains(index) else { return }
         images.remove(at: index)
-        series.relatedScreenshotData = RelatedScreenshotImage.archivedData(from: images)
-        viewerIndex = min(viewerIndex, max(images.count - 1, 0))
-        try? modelContext.saveAndNotifyCloudBackup()
-        if images.isEmpty { isShowingViewer = false }
+        do {
+            try saveScreenshotOrder(images)
+            viewerIndex = min(viewerIndex, max(images.count - 1, 0))
+            if images.isEmpty { isShowingViewer = false }
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+}
+
+private struct RelatedScreenshotPhotoPicker: UIViewControllerRepresentable {
+    let selectionLimit: Int
+    let onSelection: ([NSItemProvider]) -> Void
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var configuration = PHPickerConfiguration()
+        configuration.filter = .any(of: [.images, .livePhotos])
+        configuration.selection = .ordered
+        configuration.selectionLimit = max(1, selectionLimit)
+        configuration.preferredAssetRepresentationMode = .current
+        let picker = PHPickerViewController(configuration: configuration)
+        picker.delegate = context.coordinator
+        return picker
     }
 
-    private func saveToPhotos(_ data: Data) {
-        Task {
-            do {
-                try await RelatedScreenshotImage.saveToPhotos(data: data)
-                await MainActor.run { notice = "已保存到设备相册。" }
-            } catch {
-                await MainActor.run { notice = error.localizedDescription }
-            }
+    func updateUIViewController(_ picker: PHPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(onSelection: onSelection) }
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let onSelection: ([NSItemProvider]) -> Void
+
+        init(onSelection: @escaping ([NSItemProvider]) -> Void) {
+            self.onSelection = onSelection
+        }
+
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            onSelection(results.map(\.itemProvider))
         }
     }
 }
@@ -1118,9 +1173,9 @@ private struct RelatedScreenshotSection: View {
 private struct RelatedScreenshotStrip: UIViewRepresentable {
     static let thumbnailSize = CGSize(width: 132, height: 184)
 
-    let images: [Data]
+    let attachments: [RelatedScreenshotAttachment]
     let onSelect: (Int) -> Void
-    let onMove: (Int, Int, [Data]) -> Bool
+    let onMove: (Int, Int, [RelatedScreenshotAttachment]) -> Bool
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -1149,34 +1204,34 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
     func updateUIView(_ collection: UICollectionView, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
-        guard coordinator.images != images else { return }
+        guard coordinator.attachments != attachments else { return }
         if coordinator.isMoving {
             collection.cancelInteractiveMovement()
             coordinator.isMoving = false
         }
-        coordinator.images = images
+        coordinator.attachments = attachments
         collection.reloadData()
     }
 
     final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegate {
         var parent: RelatedScreenshotStrip
-        var images: [Data]
+        var attachments: [RelatedScreenshotAttachment]
         var isMoving = false
 
         init(parent: RelatedScreenshotStrip) {
             self.parent = parent
-            images = parent.images
+            attachments = parent.attachments
         }
 
         func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-            images.count
+            attachments.count
         }
 
         func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
             let cell = collectionView.dequeueReusableCell(
                 withReuseIdentifier: ThumbnailCell.reuseIdentifier, for: indexPath
             ) as! ThumbnailCell
-            cell.configure(data: images[indexPath.item], index: indexPath.item)
+            cell.configure(attachment: attachments[indexPath.item], index: indexPath.item)
             return cell
         }
 
@@ -1187,16 +1242,16 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
         }
 
         func collectionView(_ collectionView: UICollectionView, canMoveItemAt indexPath: IndexPath) -> Bool {
-            images.count > 1
+            attachments.count > 1
         }
 
         func collectionView(_ collectionView: UICollectionView, moveItemAt source: IndexPath, to destination: IndexPath) {
             guard source != destination else { return }
-            let previousOrder = images
-            let image = images.remove(at: source.item)
-            images.insert(image, at: destination.item)
+            let previousOrder = attachments
+            let attachment = attachments.remove(at: source.item)
+            attachments.insert(attachment, at: destination.item)
             if !parent.onMove(source.item, destination.item, previousOrder) {
-                images = previousOrder
+                attachments = previousOrder
                 DispatchQueue.main.async { [weak collectionView] in collectionView?.reloadData() }
                 return
             }
@@ -1234,6 +1289,7 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
     final class ThumbnailCell: UICollectionViewCell {
         static let reuseIdentifier = "related-screenshot"
         private let imageView = UIImageView()
+        private let fileLabel = UILabel()
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -1251,14 +1307,30 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
                 imageView.topAnchor.constraint(equalTo: contentView.topAnchor),
                 imageView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
             ])
+            fileLabel.font = .preferredFont(forTextStyle: .caption1)
+            fileLabel.textColor = .white
+            fileLabel.textAlignment = .center
+            fileLabel.numberOfLines = 2
+            fileLabel.lineBreakMode = .byTruncatingMiddle
+            fileLabel.translatesAutoresizingMaskIntoConstraints = false
+            contentView.addSubview(fileLabel)
+            NSLayoutConstraint.activate([
+                fileLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 8),
+                fileLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
+                fileLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -16)
+            ])
             isAccessibilityElement = true
             accessibilityTraits = .button
         }
 
         required init?(coder: NSCoder) { nil }
 
-        func configure(data: Data, index: Int) {
-            imageView.image = RelatedScreenshotImage.image(from: data)
+        func configure(attachment: RelatedScreenshotAttachment, index: Int) {
+            let thumbnail = RelatedScreenshotImage.image(from: attachment.data, maximumPixelSize: 560)
+            imageView.image = thumbnail ?? UIImage(systemName: "doc", withConfiguration: UIImage.SymbolConfiguration(pointSize: 32))
+            imageView.contentMode = thumbnail == nil ? .center : .scaleAspectFit
+            imageView.tintColor = .white
+            fileLabel.text = attachment.pairedVideo != nil ? "实况" : thumbnail == nil ? attachment.filename : nil
             updateAccessibility(index: index)
         }
 
@@ -1272,19 +1344,23 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
 private struct RelatedScreenshotViewer: View {
     @Environment(\.dismiss) private var dismiss
 
-    let images: [UIImage]
-    let data: [Data]
+    let attachments: [RelatedScreenshotAttachment]
     @Binding var selectedIndex: Int
-    let onSave: (Data) -> Void
     let onDelete: (Int) -> Void
+    @State private var fileURLs: [URL] = []
+    @State private var stagedAttachment: RelatedScreenshotAttachment?
+    @State private var quickLookURL: URL?
+    @State private var notice: String?
+
+    private var selectedAttachment: RelatedScreenshotAttachment? {
+        attachments.indices.contains(selectedIndex) ? attachments[selectedIndex] : nil
+    }
 
     var body: some View {
         NavigationStack {
             TabView(selection: $selectedIndex) {
-                ForEach(Array(images.enumerated()), id: \.offset) { index, image in
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
+                ForEach(attachments.indices, id: \.self) { index in
+                    attachmentPage(attachments[index], visible: index == selectedIndex)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .padding(16)
                         .tag(index)
@@ -1298,11 +1374,19 @@ private struct RelatedScreenshotViewer: View {
                     Button("关闭") { dismiss() }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if data.indices.contains(selectedIndex) {
-                        Button { onSave(data[selectedIndex]) } label: {
-                            Image(systemName: "square.and.arrow.down")
+                    if let attachment = selectedAttachment {
+                        if stagedAttachment == attachment, !fileURLs.isEmpty {
+                            ShareLink(items: fileURLs) {
+                                Image(systemName: "square.and.arrow.up")
+                            }
+                            .accessibilityLabel("导出原始文件")
                         }
-                        .accessibilityLabel("保存当前截图到相册")
+                        if RelatedScreenshotImage.canSaveToPhotos(attachment) {
+                            Button { saveToPhotos(attachment) } label: {
+                                Image(systemName: "square.and.arrow.down")
+                            }
+                            .accessibilityLabel("保存当前截图到相册")
+                        }
                         Button(role: .destructive) {
                             onDelete(selectedIndex)
                         } label: {
@@ -1313,7 +1397,116 @@ private struct RelatedScreenshotViewer: View {
                 }
             }
         }
+        .quickLookPreview($quickLookURL)
+        .task(id: selectedAttachment) {
+            removeStagedFiles()
+            guard let attachment = selectedAttachment, attachment.filename != nil else { return }
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            do {
+                let urls = try await Task.detached(priority: .userInitiated) {
+                    try attachment.stage(in: directory)
+                }.value
+                try Task.checkCancellation()
+                stagedAttachment = attachment
+                fileURLs = urls
+            } catch {
+                try? FileManager.default.removeItem(at: directory)
+                if !Task.isCancelled { notice = error.localizedDescription }
+            }
+        }
+        .onDisappear(perform: removeStagedFiles)
+        .alert("相关截图", isPresented: Binding(
+            get: { notice != nil },
+            set: { if !$0 { notice = nil } }
+        )) {
+            Button("好", role: .cancel) { notice = nil }
+        } message: {
+            Text(notice ?? "")
+        }
     }
+
+    private func attachmentPage(_ attachment: RelatedScreenshotAttachment, visible: Bool) -> some View {
+        VStack(spacing: 14) {
+            Group {
+                if visible, stagedAttachment == attachment, attachment.pairedVideo != nil, fileURLs.count == 2 {
+                    RelatedLivePhotoPreview(fileURLs: fileURLs, placeholder: RelatedScreenshotImage.image(from: attachment.data))
+                        .id(fileURLs)
+                } else if let image = RelatedScreenshotImage.image(from: attachment.data) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                } else {
+                    VStack(spacing: 14) {
+                        Image(systemName: "doc")
+                            .font(.system(size: 42))
+                        Text(attachment.filename ?? "相关文件")
+                            .multilineTextAlignment(.center)
+                    }
+                    .foregroundStyle(.white)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if visible, stagedAttachment == attachment, attachment.pairedVideo == nil, let file = fileURLs.first {
+                Button("打开原文件") { quickLookURL = file }
+                    .buttonStyle(.bordered)
+                    .tint(DetailTheme.accent)
+            }
+        }
+    }
+
+    private func removeStagedFiles() {
+        if let directory = fileURLs.first?.deletingLastPathComponent() {
+            try? FileManager.default.removeItem(at: directory)
+        }
+        fileURLs = []
+        stagedAttachment = nil
+    }
+
+    private func saveToPhotos(_ attachment: RelatedScreenshotAttachment) {
+        Task { @MainActor in
+            do {
+                try await RelatedScreenshotImage.saveToPhotos(attachment)
+                notice = "已保存到设备相册。"
+            } catch {
+                notice = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct RelatedLivePhotoPreview: UIViewRepresentable {
+    let fileURLs: [URL]
+    let placeholder: UIImage?
+
+    func makeUIView(context: Context) -> UIView {
+        let container = UIView()
+        let preview = PHLivePhotoView()
+        preview.contentMode = .scaleAspectFit
+        let still = UIImageView(image: placeholder)
+        still.contentMode = .scaleAspectFit
+        for view in [still as UIView, preview] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(view)
+            NSLayoutConstraint.activate([
+                view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                view.topAnchor.constraint(equalTo: container.topAnchor),
+                view.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+            ])
+        }
+        PHLivePhoto.request(withResourceFileURLs: fileURLs, placeholderImage: placeholder, targetSize: .zero, contentMode: .aspectFit) { [weak preview, weak still] photo, info in
+            guard let photo, info[PHLivePhotoInfoIsDegradedKey] as? Bool != true else { return }
+            DispatchQueue.main.async {
+                still?.isHidden = true
+                preview?.livePhoto = photo
+                preview?.startPlayback(with: .full)
+            }
+        }
+        return container
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {}
 }
 
 private struct DetailPill: View {
