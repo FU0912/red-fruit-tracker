@@ -398,7 +398,7 @@ jobs:
       - name: Verify SwiftUI probe uses fileImporter
         run: |
           grep -Fq '.fileImporter(' SwiftUIFolderImporterProbe/Sources/SwiftUIFolderImporterProbeApp.swift
-          grep -Fq 'allowedContentTypes: [.directory]' SwiftUIFolderImporterProbe/Sources/SwiftUIFolderImporterProbeApp.swift
+          grep -Fq 'allowedContentTypes: [.folder]' SwiftUIFolderImporterProbe/Sources/SwiftUIFolderImporterProbeApp.swift
           if grep -R -n 'UIDocumentPickerViewController' SwiftUIFolderImporterProbe; then
             echo "The SwiftUI probe must use the native fileImporter API."
             exit 1
