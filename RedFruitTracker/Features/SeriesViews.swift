@@ -1006,8 +1006,13 @@ private enum DetailTheme {
     static let accent = Color(red: 0.30, green: 0.58, blue: 0.96)
 }
 
+private final class ScreenshotSaveGate {
+    var isBusy = false
+}
+
 private struct RelatedScreenshotSection: View {
     @Environment(\.modelContext) private var modelContext
+    @State private var saveGate = ScreenshotSaveGate()
 
     let series: SeriesRecord
     let allowsFileAttachments: Bool
@@ -1100,6 +1105,7 @@ private struct RelatedScreenshotSection: View {
                 onMove: moveScreenshot
             )
             .frame(height: RelatedScreenshotStrip.height(for: attachments))
+            .allowsHitTesting(!isImporting && !saveGate.isBusy)
         } else {
             Button(action: chooseSource) {
                 VStack(spacing: 8) {
@@ -1130,6 +1136,7 @@ private struct RelatedScreenshotSection: View {
     }
 
     private func chooseSource() {
+        guard !saveGate.isBusy else { return }
         let attachments = screenshotAttachments
         if remainingFileSlots(in: attachments) <= 0 {
             notice = "每部作品最多添加 \(RelatedScreenshotImage.maximumCount) 个文件，实况照片按照片和配套视频两个文件计算。"
@@ -1177,7 +1184,7 @@ private struct RelatedScreenshotSection: View {
                 }
             }
             do {
-                if !added.isEmpty { try saveScreenshotOrder(screenshotAttachments + added) }
+                if !added.isEmpty { try await saveScreenshotOrder(screenshotAttachments + added) }
                 if let failure {
                     notice = added.isEmpty ? failure : "已添加 \(added.count) 项。部分项目未导入：\(failure)"
                 }
@@ -1189,22 +1196,28 @@ private struct RelatedScreenshotSection: View {
 
     private func moveScreenshot(from index: Int, to destination: Int, expectedOrder: [RelatedScreenshotAttachment]) -> Bool {
         var images = screenshotAttachments
-        guard images == expectedOrder,
+        guard !saveGate.isBusy,
+              images.map(\.previewIdentity) == expectedOrder.map(\.previewIdentity),
               images.indices.contains(index), images.indices.contains(destination) else { return false }
         guard index != destination else { return true }
         let image = images.remove(at: index)
         images.insert(image, at: destination)
-        do {
-            try saveScreenshotOrder(images)
-            return true
-        } catch {
-            notice = error.localizedDescription
-            return false
+        saveGate.isBusy = true
+        Task { @MainActor in
+            defer { saveGate.isBusy = false }
+            do {
+                try await saveScreenshotOrder(images)
+            } catch {
+                notice = error.localizedDescription
+            }
         }
+        return true
     }
 
-    private func saveScreenshotOrder(_ images: [RelatedScreenshotAttachment]) throws {
-        let archive = try RelatedScreenshotImage.archivedData(from: images)
+    private func saveScreenshotOrder(_ images: [RelatedScreenshotAttachment]) async throws {
+        let archive = try await Task.detached(priority: .utility) {
+            try RelatedScreenshotImage.archivedData(from: images)
+        }.value
         let previousArchive = series.relatedScreenshotData
         series.relatedScreenshotData = archive
         do {
@@ -1217,14 +1230,18 @@ private struct RelatedScreenshotSection: View {
 
     private func deleteScreenshot(at index: Int) {
         var images = screenshotAttachments
-        guard images.indices.contains(index) else { return }
+        guard !saveGate.isBusy, images.indices.contains(index) else { return }
         images.remove(at: index)
-        do {
-            try saveScreenshotOrder(images)
-            viewerIndex = min(viewerIndex, max(images.count - 1, 0))
-            if images.isEmpty { isShowingViewer = false }
-        } catch {
-            notice = error.localizedDescription
+        saveGate.isBusy = true
+        Task { @MainActor in
+            defer { saveGate.isBusy = false }
+            do {
+                try await saveScreenshotOrder(images)
+                viewerIndex = min(viewerIndex, max(images.count - 1, 0))
+                if images.isEmpty { isShowingViewer = false }
+            } catch {
+                notice = error.localizedDescription
+            }
         }
     }
 }
@@ -1261,6 +1278,49 @@ private struct RelatedScreenshotPhotoPicker: UIViewControllerRepresentable {
     }
 }
 
+private final class RelatedScreenshotStripLayout: UICollectionViewLayout {
+    var itemSizes: [CGSize] = []
+    var itemSpacing: CGFloat = 12
+    private var attributes: [UICollectionViewLayoutAttributes] = []
+    private var contentSize: CGSize = .zero
+
+    override func prepare() {
+        super.prepare()
+        attributes.removeAll(keepingCapacity: true)
+        var x: CGFloat = 0
+        for (index, size) in itemSizes.enumerated() {
+            let attribute = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: index, section: 0))
+            attribute.frame = CGRect(origin: CGPoint(x: x, y: 0), size: size)
+            attributes.append(attribute)
+            x += size.width + itemSpacing
+        }
+        if !itemSizes.isEmpty { x -= itemSpacing }
+        contentSize = CGSize(width: x, height: collectionView?.bounds.height ?? 0)
+    }
+
+    override var collectionViewContentSize: CGSize { contentSize }
+
+    override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
+        attributes.filter { $0.frame.intersects(rect) }
+            .map { $0.copy() as! UICollectionViewLayoutAttributes }
+    }
+
+    override func layoutAttributesForItem(at indexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
+        attributes.indices.contains(indexPath.item)
+            ? attributes[indexPath.item].copy() as? UICollectionViewLayoutAttributes
+            : nil
+    }
+
+    override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
+        newBounds.size != collectionView?.bounds.size
+    }
+
+    func update(itemSizes: [CGSize]) {
+        self.itemSizes = itemSizes
+        invalidateLayout()
+    }
+}
+
 private struct RelatedScreenshotStrip: UIViewRepresentable {
     static let thumbnailWidth: CGFloat = 132
     private static let minimumHeight: CGFloat = 52
@@ -1284,10 +1344,9 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> UICollectionView {
-        let layout = UICollectionViewFlowLayout()
-        layout.scrollDirection = .horizontal
-        layout.itemSize = CGSize(width: Self.thumbnailWidth, height: Self.maximumHeight)
-        layout.minimumLineSpacing = 12
+        let layout = RelatedScreenshotStripLayout()
+        layout.itemSpacing = 12
+        layout.update(itemSizes: attachments.map(Self.itemSize(for:)))
 
         let collection = UICollectionView(frame: .zero, collectionViewLayout: layout)
         collection.backgroundColor = .clear
@@ -1306,35 +1365,33 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
     func updateUIView(_ collection: UICollectionView, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
-        guard coordinator.attachments != attachments else { return }
+        let identities = attachments.map(\.previewIdentity)
+        guard coordinator.previewIdentities != identities else { return }
         if coordinator.isMoving {
             collection.cancelInteractiveMovement()
             coordinator.isMoving = false
         }
         coordinator.attachments = attachments
+        coordinator.previewIdentities = identities
+        (collection.collectionViewLayout as? RelatedScreenshotStripLayout)?
+            .update(itemSizes: attachments.map(Self.itemSize(for:)))
         collection.reloadData()
     }
 
-    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
+    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegate {
         var parent: RelatedScreenshotStrip
         var attachments: [RelatedScreenshotAttachment]
+        var previewIdentities: [String]
         var isMoving = false
 
         init(parent: RelatedScreenshotStrip) {
             self.parent = parent
             attachments = parent.attachments
+            previewIdentities = parent.attachments.map(\.previewIdentity)
         }
 
         func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
             attachments.count
-        }
-
-        func collectionView(
-            _ collectionView: UICollectionView,
-            layout collectionViewLayout: UICollectionViewLayout,
-            sizeForItemAt indexPath: IndexPath
-        ) -> CGSize {
-            RelatedScreenshotStrip.itemSize(for: attachments[indexPath.item])
         }
 
         func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
@@ -1366,9 +1423,14 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
             attachments.insert(attachment, at: destination.item)
             if !parent.onMove(source.item, destination.item, previousOrder) {
                 attachments = previousOrder
+                (collectionView.collectionViewLayout as? RelatedScreenshotStripLayout)?
+                    .update(itemSizes: attachments.map(RelatedScreenshotStrip.itemSize(for:)))
                 DispatchQueue.main.async { [weak collectionView] in collectionView?.reloadData() }
                 return
             }
+            previewIdentities = attachments.map(\.previewIdentity)
+            (collectionView.collectionViewLayout as? RelatedScreenshotStripLayout)?
+                .update(itemSizes: attachments.map(RelatedScreenshotStrip.itemSize(for:)))
             for indexPath in collectionView.indexPathsForVisibleItems {
                 let cell = collectionView.cellForItem(at: indexPath) as? ThumbnailCell
                 cell?.updateAccessibility(
@@ -1390,7 +1452,7 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 }
             case .changed where isMoving:
-                collection.updateInteractiveMovementTargetPosition(CGPoint(x: location.x, y: collection.bounds.midY))
+                collection.updateInteractiveMovementTargetPosition(CGPoint(x: location.x, y: 1))
             case .ended where isMoving:
                 isMoving = false
                 collection.endInteractiveMovement()
@@ -1444,7 +1506,7 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
         required init?(coder: NSCoder) { nil }
 
         func configure(attachment: RelatedScreenshotAttachment, index: Int, totalCount: Int) {
-            let thumbnail = RelatedScreenshotImage.image(from: attachment.data, maximumPixelSize: 560)
+            let thumbnail = RelatedScreenshotImage.image(from: attachment, maximumPixelSize: 560)
             let symbol = attachment.isVideo ? "play.rectangle.fill" : "doc"
             imageView.image = thumbnail ?? UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 32))
             imageView.contentMode = thumbnail == nil ? .center : .scaleAspectFit
@@ -1476,7 +1538,8 @@ private struct RelatedScreenshotViewer: View {
     @State private var videoPlayer: AVPlayer?
 
     private var selectedAttachment: RelatedScreenshotAttachment? {
-        attachments.indices.contains(selectedIndex) ? attachments[selectedIndex] : nil
+        guard attachments.indices.contains(selectedIndex) else { return nil }
+        return attachments[selectedIndex]
     }
 
     var body: some View {
@@ -1521,7 +1584,7 @@ private struct RelatedScreenshotViewer: View {
             }
         }
         .quickLookPreview($quickLookURL)
-        .task(id: selectedAttachment) {
+        .task(id: selectedAttachment?.previewIdentity) {
             videoPlayer?.pause()
             videoPlayer = nil
             removeStagedFiles()
@@ -1558,35 +1621,41 @@ private struct RelatedScreenshotViewer: View {
     }
 
     private func attachmentPage(_ attachment: RelatedScreenshotAttachment, visible: Bool) -> some View {
-        VStack(spacing: 14) {
-            Group {
-                if visible, stagedAttachment == attachment, attachment.isVideo, videoPlayer != nil {
-                    VideoPlayer(player: videoPlayer)
-                        .accessibilityLabel("播放相关视频")
-                } else if visible, stagedAttachment == attachment, attachment.pairedVideo != nil, fileURLs.count == 2 {
-                    RelatedLivePhotoPreview(fileURLs: fileURLs, placeholder: RelatedScreenshotImage.image(from: attachment.data))
-                        .id(fileURLs)
-                } else if let image = RelatedScreenshotImage.image(from: attachment.data) {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
-                } else {
-                    VStack(spacing: 14) {
-                        Image(systemName: "doc")
-                            .font(.system(size: 42))
-                        Text(attachment.filename ?? "相关文件")
-                            .multilineTextAlignment(.center)
+        Group {
+            if !visible {
+                Color.clear
+            } else {
+                VStack(spacing: 14) {
+                    Group {
+                        if stagedAttachment == attachment, attachment.isVideo, videoPlayer != nil {
+                            VideoPlayer(player: videoPlayer)
+                                .accessibilityLabel("播放相关视频")
+                        } else if stagedAttachment == attachment, attachment.pairedVideo != nil, fileURLs.count == 2 {
+                            RelatedLivePhotoPreview(fileURLs: fileURLs, placeholder: RelatedScreenshotImage.image(from: attachment))
+                                .id(fileURLs)
+                        } else if let image = RelatedScreenshotImage.image(from: attachment.data) {
+                            Image(uiImage: image)
+                                .resizable()
+                                .scaledToFit()
+                        } else {
+                            VStack(spacing: 14) {
+                                Image(systemName: "doc")
+                                    .font(.system(size: 42))
+                                Text(attachment.filename ?? "相关文件")
+                                    .multilineTextAlignment(.center)
+                            }
+                            .foregroundStyle(.white)
+                        }
                     }
-                    .foregroundStyle(.white)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if visible, stagedAttachment == attachment, !attachment.isVideo,
-               attachment.pairedVideo == nil, let file = fileURLs.first {
-                Button("打开原文件") { quickLookURL = file }
-                    .buttonStyle(.bordered)
-                    .tint(DetailTheme.accent)
+                    if stagedAttachment == attachment, !attachment.isVideo,
+                       attachment.pairedVideo == nil, let file = fileURLs.first {
+                        Button("打开原文件") { quickLookURL = file }
+                            .buttonStyle(.bordered)
+                            .tint(DetailTheme.accent)
+                    }
+                }
             }
         }
     }

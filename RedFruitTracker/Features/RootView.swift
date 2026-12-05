@@ -550,6 +550,16 @@ private struct LibraryView: View {
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
                             .id("library-top")
+                            .background {
+                                LibraryScrollObserver(
+                                    onScrollUp: {
+                                        showsScrollToTop = true
+                                        showsScrollToBottom = false
+                                    },
+                                    onScrollDown: { showsScrollToTop = false },
+                                    onFastScrollDown: { showsScrollToBottom = true }
+                                )
+                            }
 
                         if let pendingShareURL {
                             ShareImportBanner(url: pendingShareURL, onTap: onAdd)
@@ -595,26 +605,6 @@ private struct LibraryView: View {
                     .scrollContentBackground(.hidden)
                     .padding(.top, 6)
                     .accessibilityIdentifier("library-list")
-                    .background {
-                        LibraryScrollObserver(
-                            onScrollUp: {
-                                withAnimation(.easeOut(duration: 0.18)) {
-                                    showsScrollToTop = true
-                                    showsScrollToBottom = false
-                                }
-                            },
-                            onScrollDown: {
-                                withAnimation(.easeOut(duration: 0.18)) {
-                                    showsScrollToTop = false
-                                }
-                            },
-                            onFastScrollDown: {
-                                withAnimation(.easeOut(duration: 0.18)) {
-                                    showsScrollToBottom = true
-                                }
-                            }
-                        )
-                    }
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
@@ -963,6 +953,7 @@ private struct LibraryScrollObserver: UIViewRepresentable {
     final class Coordinator: NSObject {
         var parent: LibraryScrollObserver
         weak var scrollView: UIScrollView?
+        private var previousContentOffset: CGFloat?
 
         init(parent: LibraryScrollObserver) {
             self.parent = parent
@@ -1003,19 +994,23 @@ private struct LibraryScrollObserver: UIViewRepresentable {
             guard let scrollView else { return }
             switch gesture.state {
             case .began:
-                break
+                previousContentOffset = scrollView.contentOffset.y
             case .changed:
-                let translation = gesture.translation(in: scrollView)
-                if translation.y > 2 {
+                let currentOffset = scrollView.contentOffset.y
+                let offsetChange = currentOffset - (previousContentOffset ?? currentOffset)
+                previousContentOffset = currentOffset
+                if offsetChange < -0.5 {
                     parent.onScrollUp()
-                } else if translation.y < -2 {
-                    parent.onScrollDown()
+                } else if offsetChange > 0.5 {
                     let velocity = gesture.velocity(in: scrollView).y
                     if velocity < -720, scrollView.contentOffset.y > 100 {
                         parent.onFastScrollDown()
+                    } else {
+                        parent.onScrollDown()
                     }
                 }
             default:
+                previousContentOffset = nil
                 break
             }
         }
