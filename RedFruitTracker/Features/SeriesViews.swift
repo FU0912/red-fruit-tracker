@@ -1341,7 +1341,11 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
             let cell = collectionView.dequeueReusableCell(
                 withReuseIdentifier: ThumbnailCell.reuseIdentifier, for: indexPath
             ) as! ThumbnailCell
-            cell.configure(attachment: attachments[indexPath.item], index: indexPath.item)
+            cell.configure(
+                attachment: attachments[indexPath.item],
+                index: indexPath.item,
+                totalCount: attachments.count
+            )
             return cell
         }
 
@@ -1367,7 +1371,11 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
             }
             for indexPath in collectionView.indexPathsForVisibleItems {
                 let cell = collectionView.cellForItem(at: indexPath) as? ThumbnailCell
-                cell?.updateAccessibility(index: indexPath.item)
+                cell?.updateAccessibility(
+                    index: indexPath.item,
+                    attachment: attachments[indexPath.item],
+                    totalCount: attachments.count
+                )
             }
         }
 
@@ -1435,7 +1443,7 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
 
         required init?(coder: NSCoder) { nil }
 
-        func configure(attachment: RelatedScreenshotAttachment, index: Int) {
+        func configure(attachment: RelatedScreenshotAttachment, index: Int, totalCount: Int) {
             let thumbnail = RelatedScreenshotImage.image(from: attachment.data, maximumPixelSize: 560)
             let symbol = attachment.isVideo ? "play.rectangle.fill" : "doc"
             imageView.image = thumbnail ?? UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 32))
@@ -1443,13 +1451,13 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
             imageView.tintColor = .white
             fileLabel.text = attachment.isVideo ? "视频"
                 : attachment.pairedVideo != nil ? "实况" : thumbnail == nil ? attachment.filename : nil
-            updateAccessibility(index: index)
+            updateAccessibility(index: index, attachment: attachment, totalCount: totalCount)
         }
 
-        func updateAccessibility(index: Int) {
-            accessibilityLabel = attachments.indices.contains(index) && attachments[index].isVideo
-                ? "播放相关视频 \(index + 1)"
-                : "展开相关截图 \(index + 1)"
+        func updateAccessibility(index: Int, attachment: RelatedScreenshotAttachment, totalCount: Int) {
+            accessibilityLabel = attachment.isVideo
+                ? "播放相关视频 \(index + 1)，共 \(totalCount) 项"
+                : "展开相关截图 \(index + 1)，共 \(totalCount) 项"
             accessibilityIdentifier = "related-screenshot-preview-\(index)"
         }
     }
