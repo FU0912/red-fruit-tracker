@@ -495,6 +495,8 @@ private struct LibraryView: View {
     @State private var selectedSeries: SeriesRecord?
     @State private var seriesToDelete: SeriesRecord?
     @State private var deletionErrorMessage: String?
+    @State private var showsScrollToTop = false
+    @State private var showsScrollToBottom = false
 
     private var visibleSeries: [SeriesRecord] {
         series.filter {
@@ -512,6 +514,7 @@ private struct LibraryView: View {
         )
 
         NavigationStack {
+            ScrollViewReader { proxy in
             Group {
                 if series.isEmpty {
                     VStack(spacing: 0) {
@@ -546,6 +549,7 @@ private struct LibraryView: View {
                             .listRowInsets(EdgeInsets())
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
+                            .id("library-top")
 
                         if let pendingShareURL {
                             ShareImportBanner(url: pendingShareURL, onTap: onAdd)
@@ -575,6 +579,7 @@ private struct LibraryView: View {
                             .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
+                            .id(item.sourceSeriesID)
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                 Button(role: .destructive) {
                                     seriesToDelete = item
@@ -590,11 +595,44 @@ private struct LibraryView: View {
                     .scrollContentBackground(.hidden)
                     .padding(.top, 6)
                     .accessibilityIdentifier("library-list")
+                    .background {
+                        LibraryScrollObserver(
+                            onScrollUp: {
+                                withAnimation(.easeOut(duration: 0.18)) {
+                                    showsScrollToTop = true
+                                    showsScrollToBottom = false
+                                }
+                            },
+                            onScrollDown: {
+                                withAnimation(.easeOut(duration: 0.18)) {
+                                    showsScrollToTop = false
+                                }
+                            },
+                            onFastScrollDown: {
+                                withAnimation(.easeOut(duration: 0.18)) {
+                                    showsScrollToBottom = true
+                                }
+                            }
+                        )
+                    }
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
             .overlay(alignment: .bottomTrailing) {
-                if !visibleSeries.isEmpty {
+                VStack(spacing: 10) {
+                    if showsScrollToBottom, let lastSeries = visibleSeries.last {
+                        quickScrollButton("arrow.down.to.line", identifier: "library-scroll-bottom") {
+                            proxy.scrollTo(lastSeries.sourceSeriesID, anchor: .bottom)
+                        }
+                        .transition(.scale(scale: 0.8).combined(with: .opacity))
+                    }
+                    if showsScrollToTop {
+                        quickScrollButton("arrow.up.to.line", identifier: "library-scroll-top") {
+                            proxy.scrollTo("library-top", anchor: .top)
+                        }
+                        .transition(.scale(scale: 0.8).combined(with: .opacity))
+                    }
+                    if !visibleSeries.isEmpty {
                     Image(systemName: "plus")
                         .font(.title2.weight(.medium))
                         .foregroundStyle(Color.accentColor)
@@ -625,9 +663,10 @@ private struct LibraryView: View {
                         .accessibilityLabel("添加作品")
                         .accessibilityAddTraits(.isButton)
                         .accessibilityIdentifier("add-series-button")
-                        .padding(.trailing, 18)
-                        .padding(.bottom, 16)
+                    }
                 }
+                .padding(.trailing, 18)
+                .padding(.bottom, 16)
             }
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
             .navigationDestination(item: $selectedSeries) { series in
@@ -668,13 +707,37 @@ private struct LibraryView: View {
                 searchText = "#\(tag)"
                 selectedSeries = nil
             }
+            .onChange(of: searchText) { _, _ in
+                showsScrollToTop = false
+                showsScrollToBottom = false
+            }
             .onChange(of: requestedSeriesID) { _, sourceID in
                 guard let sourceID,
                       let matchingSeries = series.first(where: { $0.sourceSeriesID == sourceID }) else { return }
                 selectedSeries = matchingSeries
                 requestedSeriesID = nil
             }
+            }
         }
+    }
+
+    private func quickScrollButton(
+        _ symbol: String,
+        identifier: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 48, height: 48)
+                .background(.regularMaterial, in: Circle())
+                .overlay { Circle().stroke(Color.accentColor.opacity(0.3), lineWidth: 1) }
+                .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(identifier == "library-scroll-top" ? "返回书架顶部" : "跳转到书架底部")
+        .accessibilityIdentifier(identifier)
     }
 
     private func delete(_ series: SeriesRecord) {
@@ -866,6 +929,96 @@ private struct LibraryHeader: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(uiColor: .systemGroupedBackground))
 
+    }
+}
+
+private struct LibraryScrollObserver: UIViewRepresentable {
+    let onScrollUp: () -> Void
+    let onScrollDown: () -> Void
+    let onFastScrollDown: () -> Void
+
+    func makeUIView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        view.isUserInteractionEnabled = false
+        context.coordinator.parent = self
+        context.coordinator.attach(from: view, attempt: 0)
+        return view
+    }
+
+    func updateUIView(_ view: ProbeView, context: Context) {
+        context.coordinator.parent = self
+        if context.coordinator.scrollView == nil {
+            context.coordinator.attach(from: view, attempt: 0)
+        }
+    }
+
+    static func dismantleUIView(_ view: ProbeView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    final class ProbeView: UIView {}
+
+    final class Coordinator: NSObject {
+        var parent: LibraryScrollObserver
+        weak var scrollView: UIScrollView?
+
+        init(parent: LibraryScrollObserver) {
+            self.parent = parent
+        }
+
+        func detach() {
+            scrollView?.panGestureRecognizer.removeTarget(self, action: #selector(trackScroll(_:)))
+            scrollView = nil
+        }
+
+        func attach(from probe: UIView, attempt: Int) {
+            guard scrollView == nil, attempt < 20 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak probe] in
+                guard let self, let probe, self.scrollView == nil else { return }
+                if let scrollView = Self.enclosingVerticalScrollView(for: probe) {
+                    self.scrollView = scrollView
+                    scrollView.panGestureRecognizer.addTarget(self, action: #selector(self.trackScroll(_:)))
+                } else {
+                    self.attach(from: probe, attempt: attempt + 1)
+                }
+            }
+        }
+
+        private static func enclosingVerticalScrollView(for probe: UIView) -> UIScrollView? {
+            var ancestor = probe.superview
+            while let view = ancestor {
+                if let scrollView = view as? UIScrollView,
+                   scrollView.contentSize.height > scrollView.bounds.height,
+                   scrollView.bounds.height > scrollView.bounds.width {
+                    return scrollView
+                }
+                ancestor = view.superview
+            }
+            return nil
+        }
+
+        @objc private func trackScroll(_ gesture: UIPanGestureRecognizer) {
+            guard let scrollView else { return }
+            switch gesture.state {
+            case .began:
+                break
+            case .changed:
+                let translation = gesture.translation(in: scrollView)
+                if translation.y > 2 {
+                    parent.onScrollUp()
+                } else if translation.y < -2 {
+                    parent.onScrollDown()
+                    let velocity = gesture.velocity(in: scrollView).y
+                    if velocity < -720, scrollView.contentOffset.y > 100 {
+                        parent.onFastScrollDown()
+                    }
+                }
+            default:
+                break
+            }
+        }
     }
 }
 

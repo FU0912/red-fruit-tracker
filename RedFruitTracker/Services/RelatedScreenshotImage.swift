@@ -14,6 +14,23 @@ struct RelatedScreenshotAttachment: Codable, Equatable, Sendable {
     static let maximumFilesSize = 100 * 1024 * 1024
 
     var fileSize: Int { filename == nil ? 0 : data.count + (pairedVideo?.count ?? 0) }
+    var fileCount: Int { pairedVideo == nil ? 1 : 2 }
+    var isVideo: Bool {
+        guard let filename else { return false }
+        return UTType(filenameExtension: URL(fileURLWithPath: filename).pathExtension)?.conforms(to: .movie) == true
+    }
+
+    var displayAspectRatio: CGFloat {
+        guard !isVideo, let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? CGFloat,
+              let height = properties[kCGImagePropertyPixelHeight] as? CGFloat,
+              width > 0, height > 0 else {
+            return isVideo ? 16.0 / 9.0 : 0.72
+        }
+        let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
+        return (4...8).contains(orientation) ? height / width : width / height
+    }
 
     static func readFile(at url: URL) throws -> Self {
         let didAccess = url.startAccessingSecurityScopedResource()
@@ -79,7 +96,7 @@ enum RelatedScreenshotImageError: LocalizedError {
 
 enum RelatedScreenshotImage {
     private static let maxDimension: CGFloat = 1600
-    static let maximumCount = 30
+    static let maximumCount = 100
     private static let archiveMagic = Data("RFT_SCREENSHOTS_V1\n".utf8)
     private static let attachmentArchiveMagic = Data("RFT_SCREENSHOTS_V2\n".utf8)
 
@@ -176,29 +193,55 @@ enum RelatedScreenshotImage {
             return attachment
         }
 
-        guard let type = provider.registeredContentTypes.first(where: { $0.conforms(to: .image) }) else {
+        if provider.registeredContentTypes.contains(where: { $0.conforms(to: .livePhoto) }) {
             throw RelatedScreenshotImageError.invalidImage
         }
-        let data: Data = try await withCheckedThrowingContinuation { continuation in
-            _ = provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, error in
-                if let data {
-                    continuation.resume(returning: data)
-                } else {
-                    continuation.resume(throwing: error ?? RelatedScreenshotImageError.invalidImage)
+
+        if let type = provider.registeredContentTypes.first(where: { $0.conforms(to: .image) }) {
+            let data: Data = try await withCheckedThrowingContinuation { continuation in
+                _ = provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, error in
+                    if let data {
+                        continuation.resume(returning: data)
+                    } else {
+                        continuation.resume(throwing: error ?? RelatedScreenshotImageError.invalidImage)
+                    }
                 }
             }
+            if let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) == 1,
+               let normalized = await normalizedData(from: data) {
+                return .init(data: normalized)
+            }
+            guard data.count <= RelatedScreenshotAttachment.maximumFileSize else {
+                throw RelatedScreenshotImageError.fileTooLarge
+            }
+            let extensionName = type.preferredFilenameExtension ?? "image"
+            let base = provider.suggestedName ?? "照片"
+            let filename = URL(fileURLWithPath: base).pathExtension.isEmpty ? "\(base).\(extensionName)" : base
+            return .init(data: data, filename: filename)
         }
-        if let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) == 1,
-           let normalized = await normalizedData(from: data) {
-            return .init(data: normalized)
+        if let type = provider.registeredContentTypes.first(where: { $0.conforms(to: .movie) }) {
+            let data: Data = try await withCheckedThrowingContinuation { continuation in
+                _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, error in
+                    do {
+                        guard let url else {
+                            throw error ?? RelatedScreenshotImageError.invalidImage
+                        }
+                        let data = try Data(contentsOf: url)
+                        guard data.count <= RelatedScreenshotAttachment.maximumFileSize else {
+                            throw RelatedScreenshotImageError.fileTooLarge
+                        }
+                        continuation.resume(returning: data)
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
+            }
+            let base = provider.suggestedName ?? "视频"
+            let filename = URL(fileURLWithPath: base).pathExtension.isEmpty
+                ? "\(base).\(type.preferredFilenameExtension ?? "mov")" : base
+            return .init(data: data, filename: filename)
         }
-        guard data.count <= RelatedScreenshotAttachment.maximumFileSize else {
-            throw RelatedScreenshotImageError.fileTooLarge
-        }
-        let extensionName = type.preferredFilenameExtension ?? "image"
-        let base = provider.suggestedName ?? "照片"
-        let filename = URL(fileURLWithPath: base).pathExtension.isEmpty ? "\(base).\(extensionName)" : base
-        return .init(data: data, filename: filename)
+        throw RelatedScreenshotImageError.invalidImage
     }
 
     private static func data(for resource: PHAssetResource) async throws -> Data {
@@ -234,7 +277,11 @@ enum RelatedScreenshotImage {
 
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCreationRequest.forAsset()
-            request.addResource(with: .photo, data: attachment.data, options: nil)
+            if attachment.isVideo {
+                request.addResource(with: .video, data: attachment.data, options: nil)
+            } else {
+                request.addResource(with: .photo, data: attachment.data, options: nil)
+            }
             if let video = attachment.pairedVideo {
                 request.addResource(with: .pairedVideo, data: video, options: nil)
             }
@@ -242,7 +289,7 @@ enum RelatedScreenshotImage {
     }
 
     static func canSaveToPhotos(_ attachment: RelatedScreenshotAttachment) -> Bool {
-        if attachment.filename == nil || attachment.pairedVideo != nil { return true }
+        if attachment.filename == nil || attachment.pairedVideo != nil || attachment.isVideo { return true }
         guard let source = CGImageSourceCreateWithData(attachment.data as CFData, nil),
               let type = CGImageSourceGetType(source) else { return false }
         return UTType(type as String)?.conforms(to: .image) == true

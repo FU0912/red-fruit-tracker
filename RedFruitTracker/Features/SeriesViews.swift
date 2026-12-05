@@ -1,4 +1,5 @@
 import Foundation
+import AVKit
 import PhotosUI
 import QuickLook
 import SwiftData
@@ -1027,13 +1028,13 @@ private struct RelatedScreenshotSection: View {
         }
         .accessibilityIdentifier("related-screenshot-section")
         .confirmationDialog("添加相关截图", isPresented: $isChoosingSource, titleVisibility: .visible) {
-            Button("从相册选取") { isPickingPhotos = true }
+            Button("从相册选取图片、实况照片或视频") { isPickingPhotos = true }
             if allowsFileAttachments {
                 Button("从文件选取") { isPickingFiles = true }
             }
         }
         .sheet(isPresented: $isPickingPhotos) {
-            RelatedScreenshotPhotoPicker(selectionLimit: RelatedScreenshotImage.maximumCount - attachments.count) { providers in
+            RelatedScreenshotPhotoPicker(selectionLimit: remainingFileSlots(in: attachments)) { providers in
                 isPickingPhotos = false
                 guard !providers.isEmpty else { return }
                 startImport(providers, load: RelatedScreenshotImage.attachment(from:))
@@ -1098,7 +1099,7 @@ private struct RelatedScreenshotSection: View {
                 },
                 onMove: moveScreenshot
             )
-            .frame(height: RelatedScreenshotStrip.thumbnailSize.height)
+            .frame(height: RelatedScreenshotStrip.height(for: attachments))
         } else {
             Button(action: chooseSource) {
                 VStack(spacing: 8) {
@@ -1129,13 +1130,18 @@ private struct RelatedScreenshotSection: View {
     }
 
     private func chooseSource() {
-        if screenshotAttachments.count >= RelatedScreenshotImage.maximumCount {
-            notice = "每部作品最多添加 \(RelatedScreenshotImage.maximumCount) 项相关截图和文件。"
+        let attachments = screenshotAttachments
+        if remainingFileSlots(in: attachments) <= 0 {
+            notice = "每部作品最多添加 \(RelatedScreenshotImage.maximumCount) 个文件，实况照片按照片和配套视频两个文件计算。"
         } else if allowsFileAttachments {
             isChoosingSource = true
         } else {
             isPickingPhotos = true
         }
+    }
+
+    private func remainingFileSlots(in attachments: [RelatedScreenshotAttachment]) -> Int {
+        max(0, RelatedScreenshotImage.maximumCount - attachments.reduce(0) { $0 + $1.fileCount })
     }
 
     private func startImport<Item>(
@@ -1147,19 +1153,24 @@ private struct RelatedScreenshotSection: View {
         Task { @MainActor in
             defer { isImporting = false }
             let existing = screenshotAttachments
-            let availableSlots = RelatedScreenshotImage.maximumCount - existing.count
+            var availableSlots = remainingFileSlots(in: existing)
             var remainingSize = RelatedScreenshotAttachment.maximumFilesSize - existing.reduce(0) { $0 + $1.fileSize }
             var added: [RelatedScreenshotAttachment] = []
             var failure: String?
             for item in items {
-                guard added.count < availableSlots else {
+                guard availableSlots > 0 else {
                     failure = failure ?? "已达到相关截图和文件的数量上限。"
                     break
                 }
                 do {
                     let attachment = try await load(item)
+                    guard attachment.fileCount <= availableSlots else {
+                        failure = failure ?? "已达到 100 个文件的数量上限。"
+                        break
+                    }
                     guard attachment.fileSize <= remainingSize else { throw RelatedScreenshotImageError.filesTooLarge }
                     added.append(attachment)
+                    availableSlots -= attachment.fileCount
                     remainingSize -= attachment.fileSize
                 } catch {
                     failure = failure ?? error.localizedDescription
@@ -1224,7 +1235,7 @@ private struct RelatedScreenshotPhotoPicker: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> PHPickerViewController {
         var configuration = PHPickerConfiguration()
-        configuration.filter = .any(of: [.images, .livePhotos])
+        configuration.filter = .any(of: [.images, .livePhotos, .videos])
         configuration.selection = .ordered
         configuration.selectionLimit = max(1, selectionLimit)
         configuration.preferredAssetRepresentationMode = .current
@@ -1251,7 +1262,18 @@ private struct RelatedScreenshotPhotoPicker: UIViewControllerRepresentable {
 }
 
 private struct RelatedScreenshotStrip: UIViewRepresentable {
-    static let thumbnailSize = CGSize(width: 132, height: 184)
+    static let thumbnailWidth: CGFloat = 132
+    private static let minimumHeight: CGFloat = 52
+    private static let maximumHeight: CGFloat = 220
+
+    static func itemSize(for attachment: RelatedScreenshotAttachment) -> CGSize {
+        let height = min(max(thumbnailWidth / max(attachment.displayAspectRatio, 0.1), minimumHeight), maximumHeight)
+        return CGSize(width: thumbnailWidth, height: height)
+    }
+
+    static func height(for attachments: [RelatedScreenshotAttachment]) -> CGFloat {
+        attachments.map { itemSize(for: $0).height }.max() ?? minimumHeight
+    }
 
     let attachments: [RelatedScreenshotAttachment]
     let onSelect: (Int) -> Void
@@ -1264,7 +1286,7 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
     func makeUIView(context: Context) -> UICollectionView {
         let layout = UICollectionViewFlowLayout()
         layout.scrollDirection = .horizontal
-        layout.itemSize = Self.thumbnailSize
+        layout.itemSize = CGSize(width: Self.thumbnailWidth, height: Self.maximumHeight)
         layout.minimumLineSpacing = 12
 
         let collection = UICollectionView(frame: .zero, collectionViewLayout: layout)
@@ -1293,7 +1315,7 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
         collection.reloadData()
     }
 
-    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegate {
+    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
         var parent: RelatedScreenshotStrip
         var attachments: [RelatedScreenshotAttachment]
         var isMoving = false
@@ -1305,6 +1327,14 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
 
         func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
             attachments.count
+        }
+
+        func collectionView(
+            _ collectionView: UICollectionView,
+            layout collectionViewLayout: UICollectionViewLayout,
+            sizeForItemAt indexPath: IndexPath
+        ) -> CGSize {
+            RelatedScreenshotStrip.itemSize(for: attachments[indexPath.item])
         }
 
         func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
@@ -1374,7 +1404,7 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
         override init(frame: CGRect) {
             super.init(frame: frame)
             imageView.contentMode = .scaleAspectFit
-            imageView.backgroundColor = UIColor(white: 1, alpha: 0.11)
+            imageView.backgroundColor = .clear
             imageView.clipsToBounds = true
             imageView.layer.cornerRadius = 12
             imageView.layer.borderWidth = 1 / UITraitCollection.current.displayScale
@@ -1407,15 +1437,19 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
 
         func configure(attachment: RelatedScreenshotAttachment, index: Int) {
             let thumbnail = RelatedScreenshotImage.image(from: attachment.data, maximumPixelSize: 560)
-            imageView.image = thumbnail ?? UIImage(systemName: "doc", withConfiguration: UIImage.SymbolConfiguration(pointSize: 32))
+            let symbol = attachment.isVideo ? "play.rectangle.fill" : "doc"
+            imageView.image = thumbnail ?? UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 32))
             imageView.contentMode = thumbnail == nil ? .center : .scaleAspectFit
             imageView.tintColor = .white
-            fileLabel.text = attachment.pairedVideo != nil ? "实况" : thumbnail == nil ? attachment.filename : nil
+            fileLabel.text = attachment.isVideo ? "视频"
+                : attachment.pairedVideo != nil ? "实况" : thumbnail == nil ? attachment.filename : nil
             updateAccessibility(index: index)
         }
 
         func updateAccessibility(index: Int) {
-            accessibilityLabel = "展开相关截图 \(index + 1)"
+            accessibilityLabel = attachments.indices.contains(index) && attachments[index].isVideo
+                ? "播放相关视频 \(index + 1)"
+                : "展开相关截图 \(index + 1)"
             accessibilityIdentifier = "related-screenshot-preview-\(index)"
         }
     }
@@ -1431,6 +1465,7 @@ private struct RelatedScreenshotViewer: View {
     @State private var stagedAttachment: RelatedScreenshotAttachment?
     @State private var quickLookURL: URL?
     @State private var notice: String?
+    @State private var videoPlayer: AVPlayer?
 
     private var selectedAttachment: RelatedScreenshotAttachment? {
         attachments.indices.contains(selectedIndex) ? attachments[selectedIndex] : nil
@@ -1479,6 +1514,8 @@ private struct RelatedScreenshotViewer: View {
         }
         .quickLookPreview($quickLookURL)
         .task(id: selectedAttachment) {
+            videoPlayer?.pause()
+            videoPlayer = nil
             removeStagedFiles()
             guard let attachment = selectedAttachment, attachment.filename != nil else { return }
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -1489,12 +1526,19 @@ private struct RelatedScreenshotViewer: View {
                 try Task.checkCancellation()
                 stagedAttachment = attachment
                 fileURLs = urls
+                if attachment.isVideo, let url = urls.first {
+                    videoPlayer = AVPlayer(url: url)
+                }
             } catch {
                 try? FileManager.default.removeItem(at: directory)
                 if !Task.isCancelled { notice = error.localizedDescription }
             }
         }
-        .onDisappear(perform: removeStagedFiles)
+        .onDisappear {
+            videoPlayer?.pause()
+            videoPlayer = nil
+            removeStagedFiles()
+        }
         .alert("相关截图", isPresented: Binding(
             get: { notice != nil },
             set: { if !$0 { notice = nil } }
@@ -1508,7 +1552,10 @@ private struct RelatedScreenshotViewer: View {
     private func attachmentPage(_ attachment: RelatedScreenshotAttachment, visible: Bool) -> some View {
         VStack(spacing: 14) {
             Group {
-                if visible, stagedAttachment == attachment, attachment.pairedVideo != nil, fileURLs.count == 2 {
+                if visible, stagedAttachment == attachment, attachment.isVideo, videoPlayer != nil {
+                    VideoPlayer(player: videoPlayer)
+                        .accessibilityLabel("播放相关视频")
+                } else if visible, stagedAttachment == attachment, attachment.pairedVideo != nil, fileURLs.count == 2 {
                     RelatedLivePhotoPreview(fileURLs: fileURLs, placeholder: RelatedScreenshotImage.image(from: attachment.data))
                         .id(fileURLs)
                 } else if let image = RelatedScreenshotImage.image(from: attachment.data) {
@@ -1527,7 +1574,8 @@ private struct RelatedScreenshotViewer: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if visible, stagedAttachment == attachment, attachment.pairedVideo == nil, let file = fileURLs.first {
+            if visible, stagedAttachment == attachment, !attachment.isVideo,
+               attachment.pairedVideo == nil, let file = fileURLs.first {
                 Button("打开原文件") { quickLookURL = file }
                     .buttonStyle(.bordered)
                     .tint(DetailTheme.accent)
