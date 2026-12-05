@@ -25,6 +25,7 @@ struct PublicSeriesMetadata {
     var confirmedSeasonNumbersByID: [String: Int] = [:]
     var rejectedSeasonIDs: Set<String> = []
     var currentSeasonNumber: Int?
+    var sourceContentID: String? = nil
 }
 
 struct CoverImageCandidate: Hashable, Sendable {
@@ -330,6 +331,20 @@ actor PublicMetadataService {
             html = try await requestHTML(from: url, refresh: refresh)
         } catch {
             throw MetadataRefreshError(step: "读取作品来源", error: error)
+        }
+        if HTMLMetadata.isCreatorSharePage(in: html) {
+            guard let metadata = HTMLMetadata.creatorShareMetadata(in: html, baseURL: url) else {
+                throw MetadataRefreshError(
+                    step: "读取作者作品",
+                    reason: "分享页没有返回当前投稿的标题或作品标识，请稍后重试。"
+                )
+            }
+            if let cover = metadata.coverURL {
+                let key = CoverURLSelector.normalizedCacheKey(for: cover)
+                _ = await ImageProbeCache.probe(urlString: cover, cacheKey: key)
+                ImageProbeCache.saveSelectedCover(urlString: cover)
+            }
+            return metadata
         }
         let detailURL = HTMLMetadata.officialSeriesID(in: url).map(HTMLMetadata.officialDetailURL(seriesID:))
             ?? HTMLMetadata.officialDetailURL(in: html)
@@ -974,6 +989,88 @@ enum CoverImageProbe {
 }
 
 enum HTMLMetadata {
+    static func isCreatorSharePage(in html: String) -> Bool {
+        guard let loader = routerData(in: html)?["loaderData"] as? [String: Any] else { return false }
+        return loader["video-pugc-share_page"] != nil
+    }
+
+    static func creatorShareMetadata(in html: String, baseURL: URL) -> PublicSeriesMetadata? {
+        let routeName = "video-pugc-share_page"
+        guard let loader = routerData(in: html)?["loaderData"] as? [String: Any],
+              let route = loader[routeName] as? [String: Any] else { return nil }
+        let initialData = route["pageData"] as? [String: Any] ?? [:]
+        let page = initialData["series_data"] != nil
+            ? initialData : streamedPageData(in: html, routeName: routeName) ?? initialData
+        guard let detail = page["series_data"] as? [String: Any],
+              let rawTitle = firstScalarText(for: ["title", "series_title", "series_name"], in: detail),
+              let title = TitleNormalizer.normalize(rawTitle),
+              !["红果", "红果短剧", "红果漫剧"].contains(title),
+              let videoID = creatorVideoID(in: html, baseURL: baseURL) else { return nil }
+
+        let pugc = page["pugc_data"] as? [String: Any] ?? [:]
+        let author = pugc["author"] as? [String: Any] ?? [:]
+        let nickname = firstScalarText(for: ["nickname"], in: author)
+        let caption = firstScalarText(for: ["series_intro", "description", "desc"], in: detail)
+            ?? value(for: ["og:description", "description"], in: html)
+        let intro = [caption, nickname.map { "作者　\($0)" }]
+            .compactMap { $0 }.joined(separator: "\n")
+
+        var covers = [firstScalarText(for: ["series_cover"], in: detail)].compactMap { $0 }
+        covers += detail["series_cover_fallback"] as? [String] ?? []
+        if covers.isEmpty, let cover = value(for: ["og:image"], in: html) { covers.append(cover) }
+        var seen = Set<String>()
+        let coverURLs = covers.compactMap { raw -> String? in
+            guard let url = URL(string: unescape(raw), relativeTo: baseURL)?.absoluteURL,
+                  ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                  url.host != nil,
+                  seen.insert(url.absoluteString).inserted else { return nil }
+            return url.absoluteString
+        }
+        return PublicSeriesMetadata(
+            title: title, coverURL: coverURLs.first, coverCandidates: coverURLs,
+            intro: intro, tagsText: "作者作品",
+            officialRating: nil, officialRatingCount: nil,
+            officialHeatScore: nil, officialHeatText: nil,
+            completionStatus: nil, onlineDate: nil,
+            originalTitle: nil, originalCoverURL: nil, originalURL: nil,
+            originalRating: nil, originalStatus: nil, seasons: [],
+            sourceContentID: "redfruit-post:\(videoID)"
+        )
+    }
+
+    private static func creatorVideoID(in html: String, baseURL: URL) -> String? {
+        if let id = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "video_id" })?.value,
+           isOfficialSeriesID(id) { return id }
+        guard let regex = try? NSRegularExpression(
+            pattern: #"["']video_id["']\s*:\s*["']?(\d{10,24})["']?"#
+        ), let match = regex.firstMatch(
+            in: html, range: NSRange(html.startIndex..<html.endIndex, in: html)
+        ), let range = Range(match.range(at: 1), in: html) else { return nil }
+        return String(html[range])
+    }
+
+    private static func streamedPageData(in html: String, routeName: String) -> [String: Any]? {
+        guard let regex = try? NSRegularExpression(
+            pattern: #"<script\b[^>]*\bdata-fn-args\s*=[^>]*>"#,
+            options: [.caseInsensitive, .dotMatchesLineSeparators]
+        ) else { return nil }
+        for match in regex.matches(in: html, range: NSRange(html.startIndex..<html.endIndex, in: html)) {
+            guard let range = Range(match.range, in: html) else { continue }
+            let tag = String(html[range])
+            guard attribute(named: "data-fn-name", in: tag) == "r",
+                  let raw = attribute(named: "data-fn-args", in: tag),
+                  let data = unescape(raw).data(using: .utf8),
+                  let args = try? JSONSerialization.jsonObject(with: data) as? [Any],
+                  args.count == 3,
+                  args[0] as? String == routeName,
+                  args[1] as? String == "pageData",
+                  let page = args[2] as? [String: Any] else { continue }
+            return page
+        }
+        return nil
+    }
+
     private static let originalTitleKeys = [
         "original_title", "book_name", "novel_name", "novel_title", "source_title",
         "bookName", "novelName", "novelTitle", "sourceTitle"
@@ -1024,6 +1121,7 @@ enum HTMLMetadata {
     }
 
     static func officialDetailURL(in html: String) -> URL? {
+        guard !isCreatorSharePage(in: html) else { return nil }
         if let detail = currentSeriesDetail(in: html),
            let id = firstScalarText(for: ["series_id", "book_id", "video_id"], in: detail),
            isOfficialSeriesID(id) {

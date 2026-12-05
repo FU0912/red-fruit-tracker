@@ -7,17 +7,19 @@ struct SeriesImportIdentity: Equatable {
     let sourceID: String
     let inferredSeasonNumber: Int?
 
-    init(title: String?, fallbackURL: URL) {
+    init(title: String?, fallbackURL: URL, sourceContentID: String? = nil) {
         let normalizedTitle = TitleNormalizer.normalize(title)
             ?? TitleNormalizer.fallback(from: fallbackURL)
             ?? fallbackURL.absoluteString
-        let baseTitle = TitleNormalizer.seriesTitle(normalizedTitle) ?? normalizedTitle
+        let isCreatorPost = sourceContentID?.hasPrefix("redfruit-post:") == true
+        let baseTitle = isCreatorPost
+            ? normalizedTitle : TitleNormalizer.seriesTitle(normalizedTitle) ?? normalizedTitle
         let key = TitleNormalizer.seriesKey(baseTitle) ?? fallbackURL.absoluteString
 
         self.baseTitle = baseTitle
         self.key = key
-        self.sourceID = "redfruit-title:\(key)"
-        self.inferredSeasonNumber = TitleNormalizer.seasonNumber(normalizedTitle)
+        self.sourceID = sourceContentID ?? "redfruit-title:\(key)"
+        self.inferredSeasonNumber = isCreatorPost ? nil : TitleNormalizer.seasonNumber(normalizedTitle)
     }
 }
 
@@ -25,6 +27,9 @@ enum SeriesImportMatcher {
     static func matches(_ record: SeriesRecord, identity: SeriesImportIdentity) -> Bool {
         if record.sourceSeriesID == identity.sourceID {
             return true
+        }
+        if record.sourceSeriesID.hasPrefix("redfruit-post:") || identity.sourceID.hasPrefix("redfruit-post:") {
+            return false
         }
 
         return TitleNormalizer.seriesKey(record.title) == identity.key

@@ -1322,17 +1322,15 @@ private final class RelatedScreenshotStripLayout: UICollectionViewLayout {
 }
 
 private struct RelatedScreenshotStrip: UIViewRepresentable {
-    static let thumbnailWidth: CGFloat = 132
-    private static let minimumHeight: CGFloat = 52
-    private static let maximumHeight: CGFloat = 220
+    private static let thumbnailHeight: CGFloat = 144
 
     static func itemSize(for attachment: RelatedScreenshotAttachment) -> CGSize {
-        let height = min(max(thumbnailWidth / max(attachment.displayAspectRatio, 0.1), minimumHeight), maximumHeight)
-        return CGSize(width: thumbnailWidth, height: height)
+        let width = min(max(thumbnailHeight * attachment.displayAspectRatio, 72), 256)
+        return CGSize(width: width, height: thumbnailHeight)
     }
 
     static func height(for attachments: [RelatedScreenshotAttachment]) -> CGFloat {
-        attachments.map { itemSize(for: $0).height }.max() ?? minimumHeight
+        thumbnailHeight
     }
 
     let attachments: [RelatedScreenshotAttachment]
@@ -1473,7 +1471,7 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
 
         override init(frame: CGRect) {
             super.init(frame: frame)
-            imageView.contentMode = .scaleAspectFit
+            imageView.contentMode = .scaleAspectFill
             imageView.backgroundColor = .clear
             imageView.clipsToBounds = true
             imageView.layer.cornerRadius = 12
@@ -1509,7 +1507,7 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
             let thumbnail = RelatedScreenshotImage.image(from: attachment, maximumPixelSize: 560)
             let symbol = attachment.isVideo ? "play.rectangle.fill" : "doc"
             imageView.image = thumbnail ?? UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 32))
-            imageView.contentMode = thumbnail == nil ? .center : .scaleAspectFit
+            imageView.contentMode = thumbnail == nil ? .center : .scaleAspectFill
             imageView.tintColor = .white
             fileLabel.text = attachment.isVideo ? "视频"
                 : attachment.pairedVideo != nil ? "实况" : thumbnail == nil ? attachment.filename : nil

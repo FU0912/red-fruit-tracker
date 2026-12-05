@@ -306,7 +306,7 @@ struct RootView: View {
         .joined(separator: "\n")
 
         guard let url = ClipboardShareDetector.redFruitURL(in: clipboardText) else {
-            clipboardFeedback = "剪贴板中没有可识别的红果漫剧链接。"
+            clipboardFeedback = "剪贴板中没有可识别的红果作品链接。"
             return
         }
 
@@ -2673,6 +2673,7 @@ struct AddSeriesView: View {
 
     @State private var sourceURLText: String
     @State private var detectedTitle: String
+    @State private var detectedSourceContentID: String?
     @State private var coverURLText = ""
     @State private var tagsText = ""
     @State private var intro = ""
@@ -2971,6 +2972,7 @@ struct AddSeriesView: View {
         notice = nil
         errorMessage = nil
         lastFetchedURL = normalizedURL
+        detectedSourceContentID = nil
 
         Task {
             do {
@@ -2978,6 +2980,7 @@ struct AddSeriesView: View {
                 await MainActor.run {
                     guard lastFetchedURL == normalizedURL else { return }
                     detectedTitle = metadata.title ?? TitleNormalizer.fallback(from: url) ?? ""
+                    detectedSourceContentID = metadata.sourceContentID
                     if compactAutoImport {
                         onCompactAutoImportProgress("已获取名称，正在读取封面…", 0.42)
                     }
@@ -3027,6 +3030,13 @@ struct AddSeriesView: View {
                     includeFirstSeason = false
                     notice = "没有读到完整公开资料，可以保存链接后再补充。"
                     isFetching = false
+                    if let metadataError = error as? MetadataRefreshError, metadataError.step == "读取作者作品" {
+                        notice = metadataError.localizedDescription
+                        if compactAutoImport {
+                            onCompactAutoImportFinished("作者作品导入失败 · \(metadataError.localizedDescription)")
+                        }
+                        return
+                    }
                     if compactAutoImport {
                         onCompactAutoImportProgress("公开资料读取不完整，正在保存已读取内容…", 0.72)
                     }
@@ -3075,7 +3085,10 @@ struct AddSeriesView: View {
             return
         }
 
-        let identity = SeriesImportIdentity(title: detectedTitle, fallbackURL: sourceURL)
+        let identity = SeriesImportIdentity(
+            title: detectedTitle, fallbackURL: sourceURL,
+            sourceContentID: detectedSourceContentID
+        )
         let cleanTitle = identity.baseTitle.isEmpty ? "待补充作品" : identity.baseTitle
         let cleanURL = sourceURL.absoluteString
         let canScheduleNextSeason = completionStatus != SeriesCompletionStatus.completed.rawValue

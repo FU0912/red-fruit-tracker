@@ -8,6 +8,9 @@ enum URLExtractor {
     }
 
     static func allURLs(in text: String) -> [URL] {
+        let text = text
+            .replacingOccurrences(of: "https\\://", with: "https://", options: .caseInsensitive)
+            .replacingOccurrences(of: "http\\://", with: "http://", options: .caseInsensitive)
         guard let regex = try? NSRegularExpression(pattern: urlPattern, options: [.caseInsensitive]) else {
             return []
         }
