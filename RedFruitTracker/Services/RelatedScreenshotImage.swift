@@ -10,11 +10,25 @@ struct RelatedScreenshotAttachment: Codable, Equatable, Sendable {
     var pairedVideo: Data?
     var pairedVideoFilename: String?
 
-    static let maximumFileSize = 50 * 1024 * 1024
-    static let maximumFilesSize = 100 * 1024 * 1024
+    static let maximumFileSize = 512 * 1024 * 1024
+    static let maximumFilesSize = 512 * 1024 * 1024
 
     var fileSize: Int { filename == nil ? 0 : data.count + (pairedVideo?.count ?? 0) }
     var fileCount: Int { pairedVideo == nil ? 1 : 2 }
+    var previewIdentity: String {
+        var hasher = Hasher()
+        hasher.combine(filename)
+        hasher.combine(data.count)
+        hasher.combine(data.prefix(512))
+        hasher.combine(data.suffix(512))
+        hasher.combine(pairedVideoFilename)
+        hasher.combine(pairedVideo?.count ?? 0)
+        if let pairedVideo {
+            hasher.combine(pairedVideo.prefix(256))
+            hasher.combine(pairedVideo.suffix(256))
+        }
+        return String(hasher.finalize())
+    }
     var isVideo: Bool {
         guard let filename else { return false }
         return UTType(filenameExtension: URL(fileURLWithPath: filename).pathExtension)?.conforms(to: .movie) == true
@@ -87,15 +101,21 @@ enum RelatedScreenshotImageError: LocalizedError {
         case .photoLibraryDenied:
             return "没有获得保存到设备相册的权限。"
         case .fileTooLarge:
-            return "单个附件最多 50 MB。"
+            return "单部作品的媒体文件最多 512 MB。"
         case .filesTooLarge:
-            return "这部作品的原始附件合计最多 100 MB。"
+            return "这部作品的原始附件合计最多 512 MB。"
         }
     }
 }
 
 enum RelatedScreenshotImage {
     private static let maxDimension: CGFloat = 1600
+    private static let thumbnailCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 64
+        cache.totalCostLimit = 40 * 1024 * 1024
+        return cache
+    }()
     static let maximumCount = 100
     private static let archiveMagic = Data("RFT_SCREENSHOTS_V1\n".utf8)
     private static let attachmentArchiveMagic = Data("RFT_SCREENSHOTS_V2\n".utf8)
@@ -154,13 +174,31 @@ enum RelatedScreenshotImage {
     }
 
     static func image(from data: Data, maximumPixelSize: Int = 1600) -> UIImage? {
+        image(from: data, maximumPixelSize: maximumPixelSize, cacheKey: nil)
+    }
+
+    static func image(from attachment: RelatedScreenshotAttachment, maximumPixelSize: Int = 560) -> UIImage? {
+        image(from: attachment.data, maximumPixelSize: maximumPixelSize, cacheKey: attachment.previewIdentity)
+    }
+
+    private static func image(from data: Data, maximumPixelSize: Int, cacheKey: String?) -> UIImage? {
+        let key = cacheKey.map { "\($0)-\(maximumPixelSize)" } as NSString?
+        if let key, let cached = thumbnailCache.object(forKey: key) { return cached }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                   kCGImageSourceCreateThumbnailFromImageAlways: true,
                   kCGImageSourceCreateThumbnailWithTransform: true,
                   kCGImageSourceThumbnailMaxPixelSize: maximumPixelSize
               ] as CFDictionary) else { return nil }
-        return UIImage(cgImage: image)
+        let thumbnail = UIImage(cgImage: image)
+        if let key {
+            thumbnailCache.setObject(
+                thumbnail,
+                forKey: key,
+                cost: image.bytesPerRow * image.height
+            )
+        }
+        return thumbnail
     }
 
     static func attachment(from provider: NSItemProvider) async throws -> RelatedScreenshotAttachment {
@@ -176,8 +214,10 @@ enum RelatedScreenshotImage {
                 }
             }
             let resources = PHAssetResource.assetResources(for: livePhoto)
-            guard let image = resources.first(where: { $0.type == .photo || $0.type == .fullSizePhoto }),
-                  let video = resources.first(where: { $0.type == .pairedVideo || $0.type == .fullSizePairedVideo }) else {
+            guard let image = resources.first(where: { $0.type == .photo })
+                    ?? resources.first(where: { $0.type == .fullSizePhoto }),
+                  let video = resources.first(where: { $0.type == .pairedVideo })
+                    ?? resources.first(where: { $0.type == .fullSizePairedVideo }) else {
                 throw RelatedScreenshotImageError.invalidImage
             }
             var attachment = RelatedScreenshotAttachment(
@@ -188,7 +228,8 @@ enum RelatedScreenshotImage {
                 throw RelatedScreenshotImageError.fileTooLarge
             }
             if attachment.pairedVideoFilename == attachment.filename {
-                attachment.pairedVideoFilename = "LivePhoto.mov"
+                let base = URL(fileURLWithPath: image.originalFilename).deletingPathExtension().lastPathComponent
+                attachment.pairedVideoFilename = "\(base)-paired.\(URL(fileURLWithPath: video.originalFilename).pathExtension.isEmpty ? "mov" : URL(fileURLWithPath: video.originalFilename).pathExtension)"
             }
             return attachment
         }
@@ -278,14 +319,52 @@ enum RelatedScreenshotImage {
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCreationRequest.forAsset()
             if attachment.isVideo {
-                request.addResource(with: .video, data: attachment.data, options: nil)
+                request.addResource(
+                    with: .video,
+                    data: attachment.data,
+                    options: Self.resourceOptions(
+                        for: attachment.filename, data: attachment.data, fallbackType: .mpeg4Movie
+                    )
+                )
             } else {
-                request.addResource(with: .photo, data: attachment.data, options: nil)
+                request.addResource(
+                    with: .photo,
+                    data: attachment.data,
+                    options: Self.resourceOptions(
+                        for: attachment.filename, data: attachment.data, fallbackType: .jpeg
+                    )
+                )
             }
             if let video = attachment.pairedVideo {
-                request.addResource(with: .pairedVideo, data: video, options: nil)
+                request.addResource(
+                    with: .pairedVideo,
+                    data: video,
+                    options: Self.resourceOptions(
+                        for: attachment.pairedVideoFilename, data: video, fallbackType: .quickTimeMovie
+                    )
+                )
             }
         }
+    }
+
+    private static func resourceOptions(
+        for filename: String?,
+        data: Data,
+        fallbackType: UTType
+    ) -> PHAssetResourceCreationOptions {
+        let options = PHAssetResourceCreationOptions()
+        options.originalFilename = filename
+        let detectedImageType: String?
+        if let source = CGImageSourceCreateWithData(data as CFData, nil),
+           let type = CGImageSourceGetType(source) {
+            detectedImageType = type as String
+        } else {
+            detectedImageType = nil
+        }
+        options.uniformTypeIdentifier = filename.flatMap {
+            UTType(filenameExtension: URL(fileURLWithPath: $0).pathExtension)?.identifier
+        } ?? detectedImageType ?? fallbackType.identifier
+        return options
     }
 
     static func canSaveToPhotos(_ attachment: RelatedScreenshotAttachment) -> Bool {
