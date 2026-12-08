@@ -954,7 +954,7 @@ private struct LibraryScrollObserver: UIViewRepresentable {
     final class Coordinator: NSObject {
         var parent: LibraryScrollObserver
         weak var scrollView: UIScrollView?
-        private var lastOffsetY: CGFloat?
+        private var lastTranslationY: CGFloat?
 
         init(parent: LibraryScrollObserver) {
             self.parent = parent
@@ -995,20 +995,20 @@ private struct LibraryScrollObserver: UIViewRepresentable {
             guard let scrollView else { return }
             switch gesture.state {
             case .began:
-                lastOffsetY = scrollView.contentOffset.y
+                lastTranslationY = 0
             case .changed:
-                let currentOffsetY = scrollView.contentOffset.y
-                let previousOffsetY = lastOffsetY ?? currentOffsetY
-                let offsetDelta = currentOffsetY - previousOffsetY
-                lastOffsetY = currentOffsetY
-                guard abs(offsetDelta) >= 3 else { return }
-                if offsetDelta > 0 {
-                    parent.onContentMovedDown()
-                } else if offsetDelta < 0 {
+                let translationY = gesture.translation(in: scrollView).y
+                let previousTranslationY = lastTranslationY ?? translationY
+                let translationDelta = translationY - previousTranslationY
+                lastTranslationY = translationY
+                guard abs(translationDelta) >= 4 else { return }
+                if translationDelta < 0 {
                     parent.onContentMovedUp()
+                } else if translationDelta > 0 {
+                    parent.onContentMovedDown()
                 }
             case .ended, .cancelled, .failed:
-                lastOffsetY = nil
+                lastTranslationY = nil
             default:
                 break
             }
