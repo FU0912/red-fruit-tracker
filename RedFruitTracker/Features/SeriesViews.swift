@@ -935,7 +935,7 @@ struct SeriesDetailView: View {
 
     private func characterRatingsSection(for personal: PersonalRecord) -> some View {
         let ratings = CharacterRatings.decode(personal.characterRatingsJSON)
-        VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 10) {
             Text("角色评分（可选）")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.86))
