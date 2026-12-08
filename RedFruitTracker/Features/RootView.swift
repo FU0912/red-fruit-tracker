@@ -552,12 +552,14 @@ private struct LibraryView: View {
                             .id("library-top")
                             .background {
                                 LibraryScrollObserver(
-                                    onScrollUp: {
+                                    onContentMovedDown: {
+                                        showsScrollToTop = false
+                                        showsScrollToBottom = true
+                                    },
+                                    onContentMovedUp: {
                                         showsScrollToTop = true
                                         showsScrollToBottom = false
-                                    },
-                                    onScrollDown: { showsScrollToTop = false },
-                                    onFastScrollDown: { showsScrollToBottom = true }
+                                    }
                                 )
                             }
 
@@ -923,9 +925,8 @@ private struct LibraryHeader: View {
 }
 
 private struct LibraryScrollObserver: UIViewRepresentable {
-    let onScrollUp: () -> Void
-    let onScrollDown: () -> Void
-    let onFastScrollDown: () -> Void
+    let onContentMovedDown: () -> Void
+    let onContentMovedUp: () -> Void
 
     func makeUIView(context: Context) -> ProbeView {
         let view = ProbeView()
@@ -953,6 +954,7 @@ private struct LibraryScrollObserver: UIViewRepresentable {
     final class Coordinator: NSObject {
         var parent: LibraryScrollObserver
         weak var scrollView: UIScrollView?
+        private var lastOffsetY: CGFloat?
 
         init(parent: LibraryScrollObserver) {
             self.parent = parent
@@ -993,19 +995,20 @@ private struct LibraryScrollObserver: UIViewRepresentable {
             guard let scrollView else { return }
             switch gesture.state {
             case .began:
-                break
+                lastOffsetY = scrollView.contentOffset.y
             case .changed:
-                let translation = gesture.translation(in: scrollView)
-                if translation.y < -2 {
-                    parent.onScrollUp()
-                } else if translation.y > 2 {
-                    let velocity = gesture.velocity(in: scrollView).y
-                    if velocity > 720, scrollView.contentOffset.y > 100 {
-                        parent.onFastScrollDown()
-                    } else {
-                        parent.onScrollDown()
-                    }
+                let currentOffsetY = scrollView.contentOffset.y
+                let previousOffsetY = lastOffsetY ?? currentOffsetY
+                let offsetDelta = currentOffsetY - previousOffsetY
+                lastOffsetY = currentOffsetY
+                guard abs(offsetDelta) >= 3 else { return }
+                if offsetDelta > 0 {
+                    parent.onContentMovedDown()
+                } else if offsetDelta < 0 {
+                    parent.onContentMovedUp()
                 }
+            case .ended, .cancelled, .failed:
+                lastOffsetY = nil
             default:
                 break
             }

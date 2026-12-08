@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 import AVKit
 import PhotosUI
 import QuickLook
@@ -933,14 +934,15 @@ struct SeriesDetailView: View {
     }
 
     private func characterRatingsSection(for personal: PersonalRecord) -> some View {
+        let ratings = CharacterRatings.decode(personal.characterRatingsJSON)
         VStack(alignment: .leading, spacing: 10) {
             Text("角色评分（可选）")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.86))
 
             ForEach(CharacterRatingRole.allCases) { role in
-                DisclosureGroup(role.title) {
-                    let ratings = CharacterRatings.decode(personal.characterRatingsJSON)
+                let roleRatings = ratings[role]
+                DisclosureGroup {
                     VStack(spacing: 8) {
                         ForEach(CharacterRatingDimension.allCases) { dimension in
                             RatingScorePicker(
@@ -954,11 +956,31 @@ struct SeriesDetailView: View {
                         }
                     }
                     .padding(.top, 6)
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(role.title)
+                        Spacer(minLength: 8)
+                        if roleRatings.hasRatings {
+                            Label("已评", systemImage: "checkmark.circle.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.green.opacity(0.95))
+                                .accessibilityLabel("已对\(role.title)进行评分")
+                        }
+                    }
                 }
                 .tint(.white)
                 .foregroundStyle(.white)
                 .padding(12)
-                .background(DetailTheme.cell, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(
+                    (roleRatings.hasRatings ? DetailTheme.accent.opacity(0.22) : DetailTheme.cell),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                )
+                .overlay {
+                    if roleRatings.hasRatings {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(DetailTheme.accent.opacity(0.65), lineWidth: 1)
+                    }
+                }
                 .accessibilityIdentifier("character-rating-role-\(role.rawValue)")
             }
         }
@@ -1073,6 +1095,9 @@ private struct RelatedScreenshotSection: View {
         } message: {
             Text(notice ?? "")
         }
+        .task {
+            await backfillVideoPreviews()
+        }
     }
 
     private func header(hasAttachments: Bool) -> some View {
@@ -1170,7 +1195,8 @@ private struct RelatedScreenshotSection: View {
                     break
                 }
                 do {
-                    let attachment = try await load(item)
+                    let loadedAttachment = try await load(item)
+                    let attachment = await RelatedScreenshotImage.addingVideoThumbnail(to: loadedAttachment)
                     guard attachment.fileCount <= availableSlots else {
                         failure = failure ?? "已达到 100 个文件的数量上限。"
                         break
@@ -1225,6 +1251,26 @@ private struct RelatedScreenshotSection: View {
         } catch {
             series.relatedScreenshotData = previousArchive
             throw error
+        }
+    }
+
+    private func backfillVideoPreviews() async {
+        let current = screenshotAttachments
+        guard current.contains(where: { $0.isVideo && $0.previewData == nil }) else { return }
+        var updated = current
+        var didChange = false
+        for index in updated.indices where updated[index].isVideo && updated[index].previewData == nil {
+            let withPreview = await RelatedScreenshotImage.addingVideoThumbnail(to: updated[index])
+            if withPreview.previewData != nil {
+                updated[index] = withPreview
+                didChange = true
+            }
+        }
+        guard didChange, updated.map(\.previewIdentity) != current.map(\.previewIdentity) else { return }
+        do {
+            try await saveScreenshotOrder(updated)
+        } catch {
+            notice = error.localizedDescription
         }
     }
 
@@ -1596,7 +1642,11 @@ private struct RelatedScreenshotViewer: View {
                 stagedAttachment = attachment
                 fileURLs = urls
                 if attachment.isVideo, let url = urls.first {
-                    videoPlayer = AVPlayer(url: url)
+                    configureAudioSession()
+                    let player = AVPlayer(url: url)
+                    player.isMuted = false
+                    player.volume = 1
+                    videoPlayer = player
                 }
             } catch {
                 try? FileManager.default.removeItem(at: directory)
@@ -1606,6 +1656,7 @@ private struct RelatedScreenshotViewer: View {
         .onDisappear {
             videoPlayer?.pause()
             videoPlayer = nil
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             removeStagedFiles()
         }
         .alert("相关截图", isPresented: Binding(
@@ -1631,7 +1682,7 @@ private struct RelatedScreenshotViewer: View {
                         } else if stagedAttachment == attachment, attachment.pairedVideo != nil, fileURLs.count == 2 {
                             RelatedLivePhotoPreview(fileURLs: fileURLs, placeholder: RelatedScreenshotImage.image(from: attachment))
                                 .id(fileURLs)
-                        } else if let image = RelatedScreenshotImage.image(from: attachment.data) {
+                        } else if let image = RelatedScreenshotImage.image(from: attachment) {
                             Image(uiImage: image)
                                 .resizable()
                                 .scaledToFit()
@@ -1674,6 +1725,16 @@ private struct RelatedScreenshotViewer: View {
             } catch {
                 notice = error.localizedDescription
             }
+        }
+    }
+
+    private func configureAudioSession() {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
+            try session.setActive(true)
+        } catch {
+            notice = "视频声音初始化失败：\(error.localizedDescription)"
         }
     }
 }

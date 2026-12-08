@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Photos
 import ImageIO
@@ -7,8 +8,40 @@ import UniformTypeIdentifiers
 struct RelatedScreenshotAttachment: Codable, Equatable, Sendable {
     let data: Data
     var filename: String?
+    var previewData: Data? = nil
     var pairedVideo: Data?
     var pairedVideoFilename: String?
+
+    init(
+        data: Data,
+        filename: String? = nil,
+        previewData: Data? = nil,
+        pairedVideo: Data? = nil,
+        pairedVideoFilename: String? = nil
+    ) {
+        self.data = data
+        self.filename = filename
+        self.previewData = previewData
+        self.pairedVideo = pairedVideo
+        self.pairedVideoFilename = pairedVideoFilename
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case data
+        case filename
+        case previewData
+        case pairedVideo
+        case pairedVideoFilename
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        data = try container.decode(Data.self, forKey: .data)
+        filename = try container.decodeIfPresent(String.self, forKey: .filename)
+        previewData = try container.decodeIfPresent(Data.self, forKey: .previewData)
+        pairedVideo = try container.decodeIfPresent(Data.self, forKey: .pairedVideo)
+        pairedVideoFilename = try container.decodeIfPresent(String.self, forKey: .pairedVideoFilename)
+    }
 
     static let maximumFileSize = 512 * 1024 * 1024
     static let maximumFilesSize = 512 * 1024 * 1024
@@ -21,6 +54,7 @@ struct RelatedScreenshotAttachment: Codable, Equatable, Sendable {
         hasher.combine(data.count)
         hasher.combine(data.prefix(512))
         hasher.combine(data.suffix(512))
+        hasher.combine(previewData?.count ?? 0)
         hasher.combine(pairedVideoFilename)
         hasher.combine(pairedVideo?.count ?? 0)
         if let pairedVideo {
@@ -178,7 +212,11 @@ enum RelatedScreenshotImage {
     }
 
     static func image(from attachment: RelatedScreenshotAttachment, maximumPixelSize: Int = 560) -> UIImage? {
-        image(from: attachment.data, maximumPixelSize: maximumPixelSize, cacheKey: attachment.previewIdentity)
+        image(
+            from: attachment.previewData ?? attachment.data,
+            maximumPixelSize: maximumPixelSize,
+            cacheKey: attachment.previewIdentity
+        )
     }
 
     private static func image(from data: Data, maximumPixelSize: Int, cacheKey: String?) -> UIImage? {
@@ -280,9 +318,60 @@ enum RelatedScreenshotImage {
             let base = provider.suggestedName ?? "视频"
             let filename = URL(fileURLWithPath: base).pathExtension.isEmpty
                 ? "\(base).\(type.preferredFilenameExtension ?? "mov")" : base
-            return .init(data: data, filename: filename)
+            return .init(
+                data: data,
+                filename: filename,
+                previewData: await videoThumbnail(from: data)
+            )
         }
         throw RelatedScreenshotImageError.invalidImage
+    }
+
+    static func addingVideoThumbnail(
+        to attachment: RelatedScreenshotAttachment
+    ) async -> RelatedScreenshotAttachment {
+        guard attachment.isVideo, attachment.previewData == nil,
+              let previewData = await videoThumbnail(from: attachment.data) else {
+            return attachment
+        }
+        var updated = attachment
+        updated.previewData = previewData
+        return updated
+    }
+
+    private static func videoThumbnail(from data: Data) async -> Data? {
+        await Task.detached(priority: .utility) {
+            let file = FileManager.default.temporaryDirectory
+                .appendingPathComponent("rft-video-\(UUID().uuidString).mov")
+            defer { try? FileManager.default.removeItem(at: file) }
+            do {
+                try data.write(to: file, options: .atomic)
+                let asset = AVAsset(url: file)
+                let generator = AVAssetImageGenerator(asset: asset)
+                generator.appliesPreferredTrackTransform = true
+                generator.maximumSize = CGSize(width: maxDimension, height: maxDimension)
+                let image = try generator.copyCGImage(
+                    at: CMTime(seconds: 0.1, preferredTimescale: 600),
+                    actualTime: nil
+                )
+                let output = NSMutableData()
+                guard let destination = CGImageDestinationCreateWithData(
+                    output,
+                    UTType.jpeg.identifier as CFString,
+                    1,
+                    nil
+                ) else { return nil }
+                CGImageDestinationAddImage(
+                    destination,
+                    image,
+                    [kCGImageDestinationLossyCompressionQuality: 0.84] as CFDictionary
+                )
+                guard CGImageDestinationFinalize(destination) else { return nil }
+                return output as Data
+            } catch {
+                return nil
+            }
+        }.value
     }
 
     private static func data(for resource: PHAssetResource) async throws -> Data {
