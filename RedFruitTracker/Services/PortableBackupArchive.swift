@@ -69,7 +69,6 @@ enum PortableBackupArchive {
         append(UInt32(media.count), to: &result)
         for (key, data) in media.sorted(by: { $0.key < $1.key }) {
             let name = Data(key.utf8)
-            guard name.count <= UInt16.max else { throw Error.invalidContainer }
             append(UInt16(name.count), to: &result)
             result.append(name)
             append(UInt64(data.count), to: &result)
