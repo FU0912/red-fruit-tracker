@@ -100,6 +100,10 @@ enum MetadataRefreshService {
         if let heatScore = metadata.officialHeatScore { series.officialHeatScore = heatScore }
         if let heatText = metadata.officialHeatText, !heatText.isEmpty { series.officialHeatText = heatText }
         if let onlineDate = metadata.onlineDate { series.onlineDate = onlineDate }
+        if let sourceContentID = metadata.sourceContentID,
+           sourceContentID.hasPrefix("redfruit-group:") {
+            series.relatedIPKey = String(sourceContentID.dropFirst("redfruit-group:".count))
+        }
         if let completionStatus = metadata.completionStatus {
             series.completionStatus = completionStatus
             if completionStatus == SeriesCompletionStatus.completed.rawValue {

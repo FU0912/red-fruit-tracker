@@ -3060,6 +3060,8 @@ struct AddSeriesView: View {
                     originalStatus = metadata.originalStatus ?? ""
                     if let status = metadata.completionStatus { completionStatus = status }
                     onlineDate = metadata.onlineDate
+                    nextSeasonDate = metadata.nextSeasonDate
+                    nextSeasonDateUnknown = metadata.nextSeasonDateUnknown
                     detectedSeasons = metadata.seasons
                     if compactAutoImport {
                         onCompactAutoImportProgress("已获取封面和基本信息，正在读取季集…", 0.72)
@@ -3152,6 +3154,7 @@ struct AddSeriesView: View {
 
         do {
             if let record = try SeriesRecordLookup.existing(matching: identity, in: modelContext) {
+                if let groupKey = identity.groupKey { record.relatedIPKey = groupKey }
                 if let relatedToSeriesID {
                     guard record.sourceSeriesID != relatedToSeriesID else {
                         errorMessage = "请选择另一部作品进行关联。"
@@ -3163,6 +3166,34 @@ struct AddSeriesView: View {
                     dismiss()
                     return
                 }
+                try mergeDetectedSeasons(
+                    detectedSeasons,
+                    for: record.sourceSeriesID,
+                    fallbackURL: cleanURL
+                )
+                if let nextSeasonDate, completionStatus != SeriesCompletionStatus.completed.rawValue {
+                    let personal = try modelContext.fetch(FetchDescriptor<PersonalRecord>(
+                        predicate: #Predicate<PersonalRecord> { $0.sourceSeriesID == record.sourceSeriesID }
+                    )).first ?? PersonalRecord(sourceSeriesID: record.sourceSeriesID)
+                    if personal.modelContext == nil { modelContext.insert(personal) }
+                    personal.nextSeasonDate = nextSeasonDate
+                    personal.nextSeasonDateUnknown = false
+                    personal.updatedAt = .now
+                } else if nextSeasonDateUnknown && completionStatus != SeriesCompletionStatus.completed.rawValue {
+                    let personal = try modelContext.fetch(FetchDescriptor<PersonalRecord>(
+                        predicate: #Predicate<PersonalRecord> { $0.sourceSeriesID == record.sourceSeriesID }
+                    )).first ?? PersonalRecord(sourceSeriesID: record.sourceSeriesID)
+                    if personal.modelContext == nil { modelContext.insert(personal) }
+                    personal.nextSeasonDate = nil
+                    personal.nextSeasonDateUnknown = true
+                    personal.updatedAt = .now
+                }
+                syncAppointmentNotification(
+                    seriesID: record.sourceSeriesID,
+                    title: record.title,
+                    date: nextSeasonDate,
+                    isDateUnknown: nextSeasonDateUnknown && completionStatus != SeriesCompletionStatus.completed.rawValue
+                )
                 record.createdAt = .now
                 try modelContext.saveAndNotifyCloudBackup()
                 RecentSeriesWidgetSnapshot.refresh(context: modelContext)
@@ -3189,6 +3220,7 @@ struct AddSeriesView: View {
                 title: cleanTitle,
                 sourceURL: cleanURL.nilIfBlank
             )
+            if let groupKey = identity.groupKey { target.relatedIPKey = groupKey }
             if let relatedToSeriesID {
                 try linkRelatedWork(target, to: relatedToSeriesID)
             }
@@ -3309,14 +3341,6 @@ struct AddSeriesView: View {
                 }
             }
 
-            let seasonDescriptor = FetchDescriptor<SeasonRecord>(
-                predicate: #Predicate<SeasonRecord> { $0.sourceSeriesID == sourceID }
-            )
-            let episodeDescriptor = FetchDescriptor<EpisodeRecord>(
-                predicate: #Predicate<EpisodeRecord> { $0.sourceSeriesID == sourceID }
-            )
-            let existingSeasons = try modelContext.fetch(seasonDescriptor)
-            let existingEpisodes = try modelContext.fetch(episodeDescriptor)
             var importedSeasons = detectedSeasons
 
             if detectedSeasons.isEmpty, includeFirstSeason, canScheduleNextSeason {
@@ -3330,49 +3354,7 @@ struct AddSeriesView: View {
                 )]
             }
 
-            for metadataSeason in importedSeasons {
-                let season = existingSeasons.first {
-                    $0.sourceSeriesID == sourceID
-                        && $0.seasonNumber == metadataSeason.seasonNumber
-                } ?? SeasonRecord(
-                    sourceSeriesID: sourceID,
-                    seasonNumber: metadataSeason.seasonNumber
-                )
-                if !existingSeasons.contains(where: { $0 === season }) {
-                    modelContext.insert(season)
-                }
-
-                season.title = metadataSeason.title ?? "第\(metadataSeason.seasonNumber)季"
-                if metadataSeason.isOfficialSeason {
-                    season.isManualSeason = false
-                    season.isUnverifiedSeason = false
-                } else if detectedSeasons.isEmpty && includeFirstSeason {
-                    season.isManualSeason = true
-                    season.isUnverifiedSeason = false
-                }
-                season.episodeCount = metadataSeason.updatedEpisodeCount(existing: season.episodeCount)
-                season.sourceURL = metadataSeason.sourceURL ?? cleanURL.nilIfBlank ?? season.sourceURL
-                season.updatedAt = .now
-
-                for metadataEpisode in metadataSeason.episodes {
-                    let episode = existingEpisodes.first {
-                        $0.sourceSeriesID == sourceID
-                            && $0.seasonNumber == metadataSeason.seasonNumber
-                            && $0.episodeNumber == metadataEpisode.episodeNumber
-                    } ?? EpisodeRecord(
-                        sourceVid: "\(sourceID)#s\(metadataSeason.seasonNumber)#e\(metadataEpisode.episodeNumber)",
-                        sourceSeriesID: sourceID,
-                        seasonNumber: metadataSeason.seasonNumber,
-                        episodeNumber: metadataEpisode.episodeNumber
-                    )
-                    if !existingEpisodes.contains(where: { $0 === episode }) {
-                        modelContext.insert(episode)
-                    }
-                    if let title = metadataEpisode.title, !title.isEmpty { episode.title = title }
-                    if let webURL = metadataEpisode.webURL { episode.webURL = webURL }
-                }
-
-            }
+            try mergeDetectedSeasons(importedSeasons, for: sourceID, fallbackURL: cleanURL)
 
             if officialHeatScore != nil || officialHeatText.nilIfBlank != nil || !importedSeasons.isEmpty {
                 let snapshot = OfficialSnapshot(sourceSeriesID: sourceID)
@@ -3400,6 +3382,90 @@ struct AddSeriesView: View {
             if compactAutoImport {
                 onCompactAutoImportFinished("自动添加失败：\(error.localizedDescription)")
             }
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func mergeDetectedSeasons(
+        _ importedSeasons: [PublicSeasonMetadata],
+        for sourceID: String,
+        fallbackURL: String
+    ) throws {
+        guard !importedSeasons.isEmpty else { return }
+        let existingSeasons = try modelContext.fetch(FetchDescriptor<SeasonRecord>(
+            predicate: #Predicate<SeasonRecord> { $0.sourceSeriesID == sourceID }
+        ))
+        let existingEpisodes = try modelContext.fetch(FetchDescriptor<EpisodeRecord>(
+            predicate: #Predicate<EpisodeRecord> { $0.sourceSeriesID == sourceID }
+        ))
+
+        for metadataSeason in importedSeasons {
+            let season = existingSeasons.first {
+                $0.sourceSeriesID == sourceID && $0.seasonNumber == metadataSeason.seasonNumber
+            } ?? SeasonRecord(sourceSeriesID: sourceID, seasonNumber: metadataSeason.seasonNumber)
+            if !existingSeasons.contains(where: { $0 === season }) { modelContext.insert(season) }
+            season.title = metadataSeason.title ?? "第\(metadataSeason.seasonNumber)季"
+            if metadataSeason.isOfficialSeason {
+                season.isManualSeason = false
+                season.isUnverifiedSeason = false
+            }
+            season.episodeCount = metadataSeason.updatedEpisodeCount(existing: season.episodeCount)
+            season.sourceURL = metadataSeason.sourceURL ?? fallbackURL.nilIfBlank ?? season.sourceURL
+            season.updatedAt = .now
+
+            for metadataEpisode in metadataSeason.episodes {
+                let episode = existingEpisodes.first {
+                    $0.sourceSeriesID == sourceID
+                        && $0.seasonNumber == metadataSeason.seasonNumber
+                        && $0.episodeNumber == metadataEpisode.episodeNumber
+                } ?? EpisodeRecord(
+                    sourceVid: "\(sourceID)#s\(metadataSeason.seasonNumber)#e\(metadataEpisode.episodeNumber)",
+                    sourceSeriesID: sourceID,
+                    seasonNumber: metadataSeason.seasonNumber,
+                    episodeNumber: metadataEpisode.episodeNumber
+                )
+                if !existingEpisodes.contains(where: { $0 === episode }) { modelContext.insert(episode) }
+                if let title = metadataEpisode.title, !title.isEmpty { episode.title = title }
+                if let webURL = metadataEpisode.webURL { episode.webURL = webURL }
+            }
+        }
+    }
+
+    private func syncAppointmentNotification(
+        seriesID: String,
+        title: String,
+        date: Date?,
+        isDateUnknown: Bool
+    ) {
+        guard date != nil || isDateUnknown else { return }
+        do {
+            let descriptor = FetchDescriptor<UpdateNotificationRecord>(
+                predicate: #Predicate<UpdateNotificationRecord> { $0.sourceSeriesID == seriesID }
+            )
+            let existing = try modelContext.fetch(descriptor).first
+            let notification = existing ?? UpdateNotificationRecord(
+                sourceSeriesID: seriesID,
+                title: title,
+                scheduledAt: date ?? .distantFuture,
+                isDateUnknown: isDateUnknown
+            )
+            if existing == nil { modelContext.insert(notification) }
+            notification.title = title
+            notification.scheduledAt = date ?? .distantFuture
+            notification.isDateUnknown = isDateUnknown
+            notification.isRead = false
+            if let date {
+                Task {
+                    await UpdateNotificationService.scheduleAppointment(
+                        seriesID: seriesID,
+                        title: title,
+                        date: date
+                    )
+                }
+            } else {
+                UpdateNotificationService.cancelAppointment(seriesID: seriesID)
+            }
+        } catch {
             errorMessage = error.localizedDescription
         }
     }

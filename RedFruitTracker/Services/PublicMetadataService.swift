@@ -26,6 +26,8 @@ struct PublicSeriesMetadata {
     var rejectedSeasonIDs: Set<String> = []
     var currentSeasonNumber: Int?
     var sourceContentID: String? = nil
+    var nextSeasonDate: Date? = nil
+    var nextSeasonDateUnknown = false
 }
 
 struct CoverImageCandidate: Hashable, Sendable {
@@ -346,8 +348,11 @@ actor PublicMetadataService {
             }
             return metadata
         }
-        let detailURL = HTMLMetadata.officialSeriesID(in: url).map(HTMLMetadata.officialDetailURL(seriesID:))
-            ?? HTMLMetadata.officialDetailURL(in: html)
+        let isReminderPage = HTMLMetadata.isVideoReminderSharePage(in: html)
+        let detailURL = isReminderPage
+            ? nil
+            : HTMLMetadata.officialSeriesID(in: url).map(HTMLMetadata.officialDetailURL(seriesID:))
+                ?? HTMLMetadata.officialDetailURL(in: html)
         var detailHTML = html
         var detailBaseURL = url
         var seasonIssues: [String] = []
@@ -383,11 +388,13 @@ actor PublicMetadataService {
         var confirmedSeasonNumbersByID: [String: Int] = [:]
         var currentSeasonNumber: Int?
         var groupedTitle: String?
+        var groupID: String?
         if let current = HTMLMetadata.officialSeasonPage(in: metadataHTML, baseURL: detailBaseURL),
            HTMLMetadata.officialSeriesID(in: detailBaseURL).map({ $0 == current.seriesID }) ?? true {
-            if let groupID = current.groupID {
+            if let currentGroupID = current.groupID {
+                groupID = currentGroupID
                 let discovered = try await discoverSeasons(
-                    current: current, groupID: groupID, knownLinks: knownSeasonLinks, refresh: refresh
+                    current: current, groupID: currentGroupID, knownLinks: knownSeasonLinks, refresh: refresh
                 )
                 groupedTitle = discovered.baseTitle
                 seasons = discovered.seasons
@@ -414,10 +421,25 @@ actor PublicMetadataService {
         } else {
             seasons = HTMLMetadata.seasons(in: metadataHTML, baseURL: detailBaseURL)
         }
+
+        if isReminderPage, groupID == nil {
+            for relatedID in HTMLMetadata.reminderRelatedSeriesIDs(in: html).prefix(4) {
+                let relatedURL = HTMLMetadata.officialDetailURL(seriesID: relatedID)
+                guard let relatedHTML = try? await requestHTML(from: relatedURL, refresh: refresh),
+                      let relatedPage = HTMLMetadata.officialSeasonPage(in: relatedHTML, baseURL: relatedURL),
+                      let relatedGroupID = relatedPage.groupID else { continue }
+                groupID = relatedGroupID
+                break
+            }
+        }
         if refresh && (seasons.isEmpty || seasons.allSatisfy({ $0.episodeCount <= 0 })) {
             seasonIssues.append("读取季集资料 · 官网未返回可识别的集数。")
         }
 
+        let nextSeasonDate = isReminderPage ? HTMLMetadata.appointmentDate(in: html) : nil
+        let nextSeasonDateUnknown = isReminderPage
+            && nextSeasonDate == nil
+            && HTMLMetadata.appointmentIsUnknown(in: html)
         let metadata = PublicSeriesMetadata(
             title: groupedTitle ?? title,
             coverURL: coverURL,
@@ -436,7 +458,7 @@ actor PublicMetadataService {
                 ?? HTMLMetadata.currentSeriesSocialInfoIntValue(for: ["rating_count", "ratingCount"], in: html),
             officialHeatScore: HTMLMetadata.officialHeatScore(in: html, fallbackHTML: metadataHTML),
             officialHeatText: HTMLMetadata.officialHeatText(in: html, fallbackHTML: metadataHTML),
-            completionStatus: HTMLMetadata.completionStatus(in: metadataHTML) ?? HTMLMetadata.completionStatus(in: html),
+            completionStatus: isReminderPage ? nil : (HTMLMetadata.completionStatus(in: metadataHTML) ?? HTMLMetadata.completionStatus(in: html)),
             onlineDate: HTMLMetadata.onlineDate(in: metadataHTML) ?? HTMLMetadata.onlineDate(in: html),
             originalTitle: HTMLMetadata.originalTitle(in: metadataHTML)
                 ?? HTMLMetadata.originalTitle(in: html),
@@ -452,7 +474,10 @@ actor PublicMetadataService {
             seasonRefreshIssues: seasonIssues,
             confirmedSeasonNumbersByID: confirmedSeasonNumbersByID,
             rejectedSeasonIDs: rejectedSeasonIDs,
-            currentSeasonNumber: currentSeasonNumber
+            currentSeasonNumber: currentSeasonNumber,
+            sourceContentID: groupID.map { "redfruit-group:\($0)" },
+            nextSeasonDate: nextSeasonDate,
+            nextSeasonDateUnknown: nextSeasonDateUnknown
         )
 
         guard rawTitle != nil
@@ -1375,6 +1400,12 @@ enum HTMLMetadata {
             return seriesDetail
         }
 
+        if let reminderPage = loaderData["video-remind-share_page"] as? [String: Any],
+           let pageData = reminderPage["pageData"] as? [String: Any],
+           let seriesDetail = pageData["video_detail_data"] as? [String: Any] {
+            return seriesDetail
+        }
+
         return currentVideoAnimationSharePage(in: routerData)?["series_data"] as? [String: Any]
     }
 
@@ -1393,6 +1424,22 @@ enum HTMLMetadata {
 
     fileprivate static func isVideoAnimationSharePage(in html: String) -> Bool {
         currentVideoAnimationSharePage(in: html)?["series_data"] is [String: Any]
+    }
+
+    static func isVideoReminderSharePage(in html: String) -> Bool {
+        guard let loaderData = routerData(in: html)?["loaderData"] as? [String: Any] else { return false }
+        return loaderData["video-remind-share_page"] != nil
+    }
+
+    static func reminderRelatedSeriesIDs(in html: String) -> [String] {
+        guard let loaderData = routerData(in: html)?["loaderData"] as? [String: Any],
+              let reminderPage = loaderData["video-remind-share_page"] as? [String: Any],
+              let pageData = reminderPage["pageData"] as? [String: Any],
+              let recommendations = pageData["recommend_series"] as? [[String: Any]] else {
+            return []
+        }
+        return recommendations.compactMap { firstScalarText(for: ["series_id"], in: $0) }
+            .filter { isOfficialSeriesID($0) }
     }
 
     private static func currentSeriesSocialInfo(in html: String) -> [String: Any]? {
@@ -1457,6 +1504,58 @@ enum HTMLMetadata {
             if let date = formatter.date(from: value) { return date }
         }
         return nil
+    }
+
+    static func appointmentDate(in html: String) -> Date? {
+        let detailText = currentSeriesDetailValue(
+            for: ["series_subtitles", "subtitles", "appointment", "schedule", "release_time"],
+            in: html
+        ) ?? ""
+        let text = [detailText, stripTags(html)].joined(separator: " ")
+        let patterns = [
+            #"(20\d{2})\s*[年./-]\s*(\d{1,2})\s*[月./-]\s*(\d{1,2})\s*日?"#,
+            #"(\d{1,2})\s*[月./-]\s*(\d{1,2})\s*日"#
+        ]
+
+        for (patternIndex, pattern) in patterns.enumerated() {
+            guard let regex = try? NSRegularExpression(pattern: pattern),
+                  let match = regex.firstMatch(
+                    in: text,
+                    range: NSRange(text.startIndex..<text.endIndex, in: text)
+                  ) else { continue }
+
+            let monthIndex = patternIndex == 0 ? 2 : 1
+            let dayIndex = patternIndex == 0 ? 3 : 2
+            guard let month = Range(match.range(at: monthIndex), in: text).flatMap({ Int(text[$0]) }),
+                  let day = Range(match.range(at: dayIndex), in: text).flatMap({ Int(text[$0]) }),
+                  (1...12).contains(month), (1...31).contains(day) else { continue }
+
+            let year = patternIndex == 0
+                ? Range(match.range(at: 1), in: text).flatMap { Int(text[$0]) }
+                : Calendar.current.component(.year, from: .now)
+            guard let year, (2000...2200).contains(year) else { continue }
+
+            var components = DateComponents()
+            components.calendar = Calendar.current
+            components.timeZone = .current
+            components.year = year
+            components.month = month
+            components.day = day
+            if let date = components.date,
+               date >= Calendar.current.startOfDay(for: .now) {
+                return date
+            }
+        }
+        return nil
+    }
+
+    static func appointmentIsUnknown(in html: String) -> Bool {
+        let detailText = currentSeriesDetailValue(
+            for: ["series_subtitles", "subtitles", "appointment", "schedule", "status"],
+            in: html
+        ) ?? ""
+        let text = [detailText, stripTags(html)].joined(separator: " ")
+        return text.contains("敬请期待") || text.contains("即将上线") || text.contains("预约")
     }
 
     private static func normalizedCompletionStatus(_ rawValue: Any) -> String? {
