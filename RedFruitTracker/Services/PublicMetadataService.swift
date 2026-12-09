@@ -26,6 +26,7 @@ struct PublicSeriesMetadata {
     var rejectedSeasonIDs: Set<String> = []
     var currentSeasonNumber: Int?
     var sourceContentID: String? = nil
+    var sourceGroupID: String? = nil
     var nextSeasonDate: Date? = nil
     var nextSeasonDateUnknown = false
 }
@@ -475,7 +476,7 @@ actor PublicMetadataService {
             confirmedSeasonNumbersByID: confirmedSeasonNumbersByID,
             rejectedSeasonIDs: rejectedSeasonIDs,
             currentSeasonNumber: currentSeasonNumber,
-            sourceContentID: groupID.map { "redfruit-group:\($0)" },
+            sourceGroupID: groupID,
             nextSeasonDate: nextSeasonDate,
             nextSeasonDateUnknown: nextSeasonDateUnknown
         )

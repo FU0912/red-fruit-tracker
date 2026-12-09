@@ -2731,6 +2731,7 @@ struct AddSeriesView: View {
     @State private var sourceURLText: String
     @State private var detectedTitle: String
     @State private var detectedSourceContentID: String?
+    @State private var detectedSourceGroupID: String?
     @State private var coverURLText = ""
     @State private var tagsText = ""
     @State private var intro = ""
@@ -3038,6 +3039,7 @@ struct AddSeriesView: View {
                     guard lastFetchedURL == normalizedURL else { return }
                     detectedTitle = metadata.title ?? TitleNormalizer.fallback(from: url) ?? ""
                     detectedSourceContentID = metadata.sourceContentID
+                    detectedSourceGroupID = metadata.sourceGroupID
                     if compactAutoImport {
                         onCompactAutoImportProgress("已获取名称，正在读取封面…", 0.42)
                     }
@@ -3146,7 +3148,8 @@ struct AddSeriesView: View {
 
         let identity = SeriesImportIdentity(
             title: detectedTitle, fallbackURL: sourceURL,
-            sourceContentID: detectedSourceContentID
+            sourceContentID: detectedSourceContentID,
+            sourceGroupID: detectedSourceGroupID
         )
         let cleanTitle = identity.baseTitle.isEmpty ? "待补充作品" : identity.baseTitle
         let cleanURL = sourceURL.absoluteString
@@ -3171,9 +3174,10 @@ struct AddSeriesView: View {
                     for: record.sourceSeriesID,
                     fallbackURL: cleanURL
                 )
+                let duplicateSourceID = record.sourceSeriesID
                 if let nextSeasonDate, completionStatus != SeriesCompletionStatus.completed.rawValue {
                     let personal = try modelContext.fetch(FetchDescriptor<PersonalRecord>(
-                        predicate: #Predicate<PersonalRecord> { $0.sourceSeriesID == record.sourceSeriesID }
+                        predicate: #Predicate<PersonalRecord> { $0.sourceSeriesID == duplicateSourceID }
                     )).first ?? PersonalRecord(sourceSeriesID: record.sourceSeriesID)
                     if personal.modelContext == nil { modelContext.insert(personal) }
                     personal.nextSeasonDate = nextSeasonDate
@@ -3181,7 +3185,7 @@ struct AddSeriesView: View {
                     personal.updatedAt = .now
                 } else if nextSeasonDateUnknown && completionStatus != SeriesCompletionStatus.completed.rawValue {
                     let personal = try modelContext.fetch(FetchDescriptor<PersonalRecord>(
-                        predicate: #Predicate<PersonalRecord> { $0.sourceSeriesID == record.sourceSeriesID }
+                        predicate: #Predicate<PersonalRecord> { $0.sourceSeriesID == duplicateSourceID }
                     )).first ?? PersonalRecord(sourceSeriesID: record.sourceSeriesID)
                     if personal.modelContext == nil { modelContext.insert(personal) }
                     personal.nextSeasonDate = nil

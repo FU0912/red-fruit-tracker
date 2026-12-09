@@ -7,11 +7,9 @@ struct SeriesImportIdentity: Equatable {
     let sourceID: String
     let inferredSeasonNumber: Int?
 
-    var groupKey: String? {
-        sourceID.hasPrefix("redfruit-group:") ? String(sourceID.dropFirst("redfruit-group:".count)) : nil
-    }
+    let groupKey: String?
 
-    init(title: String?, fallbackURL: URL, sourceContentID: String? = nil) {
+    init(title: String?, fallbackURL: URL, sourceContentID: String? = nil, sourceGroupID: String? = nil) {
         let normalizedTitle = TitleNormalizer.normalize(title)
             ?? TitleNormalizer.fallback(from: fallbackURL)
             ?? fallbackURL.absoluteString
@@ -23,6 +21,7 @@ struct SeriesImportIdentity: Equatable {
         self.baseTitle = baseTitle
         self.key = key
         self.sourceID = sourceContentID ?? "redfruit-title:\(key)"
+        self.groupKey = sourceGroupID
         self.inferredSeasonNumber = isCreatorPost ? nil : TitleNormalizer.seasonNumber(normalizedTitle)
     }
 }
