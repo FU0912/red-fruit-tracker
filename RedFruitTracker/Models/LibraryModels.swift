@@ -16,8 +16,50 @@ enum RatingScale {
     }
 }
 
+enum LibrarySearchScope: String, CaseIterable, Identifiable, Sendable {
+    case title
+    case intro
+    case tags
+    case review
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .title: return "作品名"
+        case .intro: return "简介"
+        case .tags: return "标签"
+        case .review: return "我的评价"
+        }
+    }
+
+    var placeholder: String {
+        switch self {
+        case .title: return "搜索作品名"
+        case .intro: return "搜索简介"
+        case .tags: return "搜索标签，或输入 #标签"
+        case .review: return "搜索我的评价"
+        }
+    }
+}
+
 enum LibrarySearch {
     static func matches(title: String, tags: String, intro: String, query: String) -> Bool {
+        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty else { return true }
+        return title.localizedCaseInsensitiveContains(keyword)
+            || intro.localizedCaseInsensitiveContains(keyword)
+            || tags.localizedCaseInsensitiveContains(keyword)
+    }
+
+    static func matches(
+        title: String,
+        tags: String,
+        intro: String,
+        review: String,
+        query: String,
+        scope: LibrarySearchScope = .title
+    ) -> Bool {
         let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty else { return true }
 
@@ -32,9 +74,16 @@ enum LibrarySearch {
             }
         }
 
-        return title.localizedCaseInsensitiveContains(keyword)
-            || intro.localizedCaseInsensitiveContains(keyword)
-            || tags.localizedCaseInsensitiveContains(keyword)
+        switch scope {
+        case .title:
+            return title.localizedCaseInsensitiveContains(keyword)
+        case .intro:
+            return intro.localizedCaseInsensitiveContains(keyword)
+        case .tags:
+            return tags.localizedCaseInsensitiveContains(keyword)
+        case .review:
+            return review.localizedCaseInsensitiveContains(keyword)
+        }
     }
 }
 

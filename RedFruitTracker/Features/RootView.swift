@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 @preconcurrency import UIKit
 
 private struct ManualBackupFileDocument: FileDocument {
-    static var readableContentTypes: [UTType] { [.json] }
+    static var readableContentTypes: [UTType] { [.redFruitPortableBackup, .json] }
 
     let data: Data
 
@@ -185,7 +185,7 @@ struct RootView: View {
         .fileExporter(
             isPresented: $isExportingBackup,
             document: backupExportDocument,
-            contentType: .json,
+            contentType: .redFruitPortableBackup,
             defaultFilename: backupExportFilename,
             onCompletion: finishManualBackupExport
         )
@@ -226,7 +226,7 @@ struct RootView: View {
             do {
                 let archive = try LibraryBackupArchive.export(from: modelContext)
                 let data = try await Task.detached(priority: .userInitiated) {
-                    try archive.encodedData()
+                    try PortableBackupArchive.encodedData(from: archive)
                 }.value
                 backupExportDocument = ManualBackupFileDocument(data: data)
                 backupExportFilename = "漫剧记录备份_\(BackupDestination.timestamp(archive.exportedAt, calendar: .autoupdatingCurrent))"
@@ -397,13 +397,22 @@ struct RootView: View {
                     if didAccess { url.stopAccessingSecurityScopedResource() }
                 }
                 do {
-                    let archive = try await Task.detached(priority: .userInitiated) {
-                        let archive = try LibraryBackupArchive.decode(Data(contentsOf: url, options: .mappedIfSafe))
+                    let restored = try await Task.detached(priority: .userInitiated) {
+                        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+                        if url.pathExtension.caseInsensitiveCompare("rftbackup") == .orderedSame {
+                            return try PortableBackupArchive.decode(
+                                data,
+                                externalMediaDirectory: url.deletingLastPathComponent()
+                                    .appendingPathComponent(BackupDestination.mediaFolderName, isDirectory: true)
+                            )
+                        }
+                        let archive = try LibraryBackupArchive.decode(data)
                         archive.restoreCoverImages()
-                        return archive
+                        return PortableBackupArchive.Decoded(archive: archive)
                     }.value
                     do {
-                        try archive.restore(into: modelContext)
+                        restored.archive.restoreCoverImages()
+                        try restored.archive.restore(into: modelContext)
                         try modelContext.saveAndNotifyCloudBackup()
                     } catch {
                         modelContext.rollback()
@@ -491,6 +500,7 @@ private struct LibraryView: View {
 
     @AppStorage("redFruitTracker.officialRatingTrendCleaned") private var didClearLegacyRatingTrend = false
     @State private var searchText = ""
+    @State private var searchScope: LibrarySearchScope = .title
     private let refresh = BackgroundMetadataRefresh.shared
     @State private var selectedSeries: SeriesRecord?
     @State private var seriesToDelete: SeriesRecord?
@@ -499,8 +509,19 @@ private struct LibraryView: View {
     @State private var showsScrollToBottom = false
 
     private var visibleSeries: [SeriesRecord] {
+        let personalBySeriesID = Dictionary(
+            personalRecords.map { ($0.sourceSeriesID, $0.review) },
+            uniquingKeysWith: { first, _ in first }
+        )
         series.filter {
-            LibrarySearch.matches(title: $0.title, tags: $0.tagsText, intro: $0.intro, query: searchText)
+            LibrarySearch.matches(
+                title: $0.title,
+                tags: $0.tagsText,
+                intro: $0.intro,
+                review: personalBySeriesID[$0.sourceSeriesID] ?? "",
+                query: searchText,
+                scope: searchScope
+            )
         }
     }
 
@@ -520,6 +541,7 @@ private struct LibraryView: View {
                     VStack(spacing: 0) {
                         LibraryHeader(
                             searchText: $searchText,
+                            searchScope: $searchScope,
                             isRefreshing: refresh.isRunning,
                             progress: refresh.progress,
                             isStopping: refresh.isStopping,
@@ -538,6 +560,7 @@ private struct LibraryView: View {
                     List {
                         LibraryHeader(
                             searchText: $searchText,
+                        searchScope: $searchScope,
                             isRefreshing: refresh.isRunning,
                             progress: refresh.progress,
                             isStopping: refresh.isStopping,
@@ -552,13 +575,13 @@ private struct LibraryView: View {
                             .id("library-top")
                             .background {
                                 LibraryScrollObserver(
-                                    onContentMovedDown: {
-                                        showsScrollToTop = false
-                                        showsScrollToBottom = true
-                                    },
-                                    onContentMovedUp: {
+                                    onFingerMovedDown: {
                                         showsScrollToTop = true
                                         showsScrollToBottom = false
+                                    },
+                                    onFingerMovedUp: {
+                                        showsScrollToTop = false
+                                        showsScrollToBottom = true
                                     }
                                 )
                             }
@@ -659,6 +682,8 @@ private struct LibraryView: View {
                 }
                 .padding(.trailing, 18)
                 .padding(.bottom, 16)
+                .zIndex(100)
+                .allowsHitTesting(true)
             }
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
             .navigationDestination(item: $selectedSeries) { series in
@@ -700,6 +725,10 @@ private struct LibraryView: View {
                 selectedSeries = nil
             }
             .onChange(of: searchText) { _, _ in
+                showsScrollToTop = false
+                showsScrollToBottom = false
+            }
+            .onChange(of: searchScope) { _, _ in
                 showsScrollToTop = false
                 showsScrollToBottom = false
             }
@@ -794,6 +823,7 @@ private struct LibraryView: View {
 private struct LibraryHeader: View {
     @AppStorage("redFruitTracker.lastFileBackupTimestamp") private var lastBackupTimestamp = 0.0
     @Binding var searchText: String
+    @Binding var searchScope: LibrarySearchScope
     let isRefreshing: Bool
     let progress: BatchRefreshProgress
     let isStopping: Bool
@@ -889,7 +919,7 @@ private struct LibraryHeader: View {
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
 
-                TextField("搜索作品名、简介或标签", text: $searchText)
+                TextField(searchScope.placeholder, text: $searchText)
                     .textFieldStyle(.plain)
                     .textInputAutocapitalization(.never)
                     .submitLabel(.search)
@@ -897,6 +927,27 @@ private struct LibraryHeader: View {
                     .onSubmit { isSearchFocused = false }
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .accessibilityIdentifier("library-search-field")
+
+                Menu {
+                    ForEach(LibrarySearchScope.allCases) { scope in
+                        Button {
+                            searchScope = scope
+                        } label: {
+                            if scope == searchScope {
+                                Label(scope.title, systemImage: "checkmark")
+                            } else {
+                                Text(scope.title)
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "line.3.horizontal.decrease.circle")
+                        .foregroundStyle(searchScope == .title ? Color.secondary : Color.accentColor)
+                }
+                .buttonStyle(.plain)
+                .frame(width: 36, height: 44)
+                .accessibilityLabel("搜索范围：\(searchScope.title)")
+                .accessibilityIdentifier("library-search-scope")
 
                 if !searchText.isEmpty {
                     Button {
@@ -925,8 +976,8 @@ private struct LibraryHeader: View {
 }
 
 private struct LibraryScrollObserver: UIViewRepresentable {
-    let onContentMovedDown: () -> Void
-    let onContentMovedUp: () -> Void
+    let onFingerMovedDown: () -> Void
+    let onFingerMovedUp: () -> Void
 
     func makeUIView(context: Context) -> ProbeView {
         let view = ProbeView()
@@ -961,6 +1012,7 @@ private struct LibraryScrollObserver: UIViewRepresentable {
         }
 
         func detach() {
+            scrollView?.panGestureRecognizer.cancelsTouchesInView = true
             scrollView?.panGestureRecognizer.removeTarget(self, action: #selector(trackScroll(_:)))
             scrollView = nil
         }
@@ -971,6 +1023,8 @@ private struct LibraryScrollObserver: UIViewRepresentable {
                 guard let self, let probe, self.scrollView == nil else { return }
                 if let scrollView = Self.enclosingVerticalScrollView(for: probe) {
                     self.scrollView = scrollView
+                    scrollView.delaysContentTouches = false
+                    scrollView.panGestureRecognizer.cancelsTouchesInView = false
                     scrollView.panGestureRecognizer.addTarget(self, action: #selector(self.trackScroll(_:)))
                 } else {
                     self.attach(from: probe, attempt: attempt + 1)
@@ -1003,9 +1057,9 @@ private struct LibraryScrollObserver: UIViewRepresentable {
                 lastTranslationY = translationY
                 guard abs(translationDelta) >= 4 else { return }
                 if translationDelta < 0 {
-                    parent.onContentMovedUp()
+                    parent.onFingerMovedUp()
                 } else if translationDelta > 0 {
-                    parent.onContentMovedDown()
+                    parent.onFingerMovedDown()
                 }
             case .ended, .cancelled, .failed:
                 lastTranslationY = nil

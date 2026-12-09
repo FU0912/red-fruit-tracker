@@ -4,6 +4,7 @@ enum BackupDestination: Sendable {
     case automatic
 
     static let pathLabel = "iCloud 云盘 → 漫剧记录 → iCloud Drive"
+    static let mediaFolderName = "漫剧记录媒体库"
     static let authorizationKey = "redFruitTracker.fixedBackupFolderBookmark"
     private static let path = ["漫剧记录", "iCloud Drive"]
     private static let cloudDocsRoot = "com~apple~CloudDocs"
@@ -26,17 +27,18 @@ enum BackupDestination: Sendable {
         guard let bookmark = UserDefaults.standard.data(forKey: Self.authorizationKey) else {
             throw DestinationError.notConfigured
         }
-        let data = try archive.encodedData()
+        let parts = try PortableBackupArchive.sidecarParts(from: archive)
         try Self.withFolder(bookmark: bookmark) { folder in
-            var coordinationError: NSError?
-            var result: Result<Void, Error>?
-            NSFileCoordinator().coordinate(writingItemAt: folder, options: [], error: &coordinationError) { directory in
-                let file = snapshotURL(in: directory, date: archive.exportedAt, calendar: calendar)
-                result = Result { try data.write(to: file, options: .atomic) }
+            let mediaFolder = folder.appendingPathComponent(Self.mediaFolderName, isDirectory: true)
+            try FileManager.default.createDirectory(at: mediaFolder, withIntermediateDirectories: true)
+            for (key, data) in parts.media {
+                let mediaURL = mediaFolder.appendingPathComponent(key, isDirectory: false)
+                if !FileManager.default.fileExists(atPath: mediaURL.path) {
+                    try data.write(to: mediaURL, options: .atomic)
+                }
             }
-            if let coordinationError { throw coordinationError }
-            guard let result else { throw CocoaError(.fileWriteUnknown) }
-            try result.get()
+            let file = snapshotURL(in: folder, date: archive.exportedAt, calendar: calendar)
+            try PortableBackupArchive.encodedManifestData(from: archive).write(to: file, options: .atomic)
         }
     }
 
@@ -96,9 +98,9 @@ enum BackupDestination: Sendable {
 
     private func snapshotURL(in folder: URL, date: Date, calendar: Calendar) -> URL {
         let stem = "\(filenamePrefix)_\(Self.timestamp(date, calendar: calendar))"
-        let file = folder.appendingPathComponent("\(stem).json")
+        let file = folder.appendingPathComponent("\(stem).rftbackup")
         guard FileManager.default.fileExists(atPath: file.path) else { return file }
-        return folder.appendingPathComponent("\(stem)_\(UUID().uuidString.prefix(8)).json")
+        return folder.appendingPathComponent("\(stem)_\(UUID().uuidString.prefix(8)).rftbackup")
     }
 
     static func timestamp(_ date: Date, calendar: Calendar) -> String {

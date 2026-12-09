@@ -120,6 +120,10 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(archive.recordCount, 7)
         XCTAssertEqual(archive.series.first?.relatedScreenshotData, Data([0, 1, 2, 3, 4]))
         XCTAssertEqual(try LibraryBackupArchive.decode(archive.encodedData()), archive)
+
+        let portableData = try PortableBackupArchive.encodedData(from: archive)
+        let portable = try PortableBackupArchive.decode(portableData)
+        XCTAssertEqual(portable.archive, archive)
     }
 
     @MainActor
@@ -617,6 +621,22 @@ final class LibraryModelTests: XCTestCase {
             tags: "任意标签",
             intro: "",
             query: "#  "
+        ))
+        XCTAssertTrue(LibrarySearch.matches(
+            title: "作品名",
+            tags: "修仙",
+            intro: "简介内容",
+            review: "男主建模很好看",
+            query: "建模很好",
+            scope: .review
+        ))
+        XCTAssertFalse(LibrarySearch.matches(
+            title: "作品名",
+            tags: "修仙",
+            intro: "简介内容",
+            review: "男主建模很好看",
+            query: "建模很好",
+            scope: .title
         ))
     }
 

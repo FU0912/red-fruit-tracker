@@ -11,7 +11,10 @@ struct BackupDocumentPicker: UIViewControllerRepresentable {
     }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: [.redFruitPortableBackup, .json],
+            asCopy: true
+        )
         picker.delegate = context.coordinator
         picker.allowsMultipleSelection = allowsMultipleSelection
         picker.shouldShowFileExtensions = true
