@@ -3154,9 +3154,16 @@ struct AddSeriesView: View {
         let cleanTitle = identity.baseTitle.isEmpty ? "待补充作品" : identity.baseTitle
         let cleanURL = sourceURL.absoluteString
         let canScheduleNextSeason = completionStatus != SeriesCompletionStatus.completed.rawValue
+        let knownSeasonIDs = Set(detectedSeasons.compactMap { season in
+            season.sourceURL.flatMap(URL.init(string)).flatMap(HTMLMetadata.officialSeriesID(in:))
+        })
 
         do {
-            if let record = try SeriesRecordLookup.existing(matching: identity, in: modelContext) {
+            if let record = try SeriesRecordLookup.existing(
+                matching: identity,
+                in: modelContext,
+                knownSeasonIDs: knownSeasonIDs
+            ) {
                 if let groupKey = identity.groupKey { record.relatedIPKey = groupKey }
                 if let relatedToSeriesID {
                     guard record.sourceSeriesID != relatedToSeriesID else {

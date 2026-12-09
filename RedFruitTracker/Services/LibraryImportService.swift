@@ -45,7 +45,8 @@ enum SeriesImportMatcher {
 enum SeriesRecordLookup {
     static func existing(
         matching identity: SeriesImportIdentity,
-        in context: ModelContext
+        in context: ModelContext,
+        knownSeasonIDs: Set<String> = []
     ) throws -> SeriesRecord? {
         let sourceID = identity.sourceID
         var idDescriptor = FetchDescriptor<SeriesRecord>(
@@ -62,6 +63,23 @@ enum SeriesRecordLookup {
             )
             groupDescriptor.fetchLimit = 1
             if let record = try context.fetch(groupDescriptor).first { return record }
+        }
+
+        if !knownSeasonIDs.isEmpty {
+            let seasons = try context.fetch(FetchDescriptor<SeasonRecord>())
+            let matchedSeriesIDs = Set(seasons.compactMap { season -> String? in
+                guard let sourceURL = season.sourceURL,
+                      let url = URL(string: sourceURL),
+                      let seasonID = HTMLMetadata.officialSeriesID(in: url),
+                      knownSeasonIDs.contains(seasonID) else { return nil }
+                return season.sourceSeriesID
+            })
+            if !matchedSeriesIDs.isEmpty {
+                let records = try context.fetch(FetchDescriptor<SeriesRecord>())
+                if let record = records.first(where: { matchedSeriesIDs.contains($0.sourceSeriesID) }) {
+                    return record
+                }
+            }
         }
 
         let title = identity.baseTitle
