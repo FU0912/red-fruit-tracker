@@ -513,7 +513,7 @@ private struct LibraryView: View {
             personalRecords.map { ($0.sourceSeriesID, $0.review) },
             uniquingKeysWith: { first, _ in first }
         )
-        series.filter {
+        return series.filter {
             LibrarySearch.matches(
                 title: $0.title,
                 tags: $0.tagsText,
