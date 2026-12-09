@@ -3155,7 +3155,7 @@ struct AddSeriesView: View {
         let cleanURL = sourceURL.absoluteString
         let canScheduleNextSeason = completionStatus != SeriesCompletionStatus.completed.rawValue
         let knownSeasonIDs = Set(detectedSeasons.compactMap { season in
-            season.sourceURL.flatMap(URL.init(string)).flatMap(HTMLMetadata.officialSeriesID(in:))
+            season.sourceURL.flatMap(URL.init(string:)).flatMap(HTMLMetadata.officialSeriesID(in:))
         })
 
         do {
