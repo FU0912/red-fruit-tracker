@@ -35,6 +35,8 @@ struct SeriesDetailView: View {
     @State private var isRefreshingSeries = false
     @State private var refreshReport: MetadataRefreshReport?
     @State private var selectedSeasonNumber: Int?
+    @State private var copySuccessMessage: String?
+    @State private var copySuccessTask: Task<Void, Never>?
 
     init(series: SeriesRecord) {
         self.series = series
@@ -80,6 +82,7 @@ struct SeriesDetailView: View {
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.interactively)
         .background(DetailTheme.background.ignoresSafeArea())
+        .background(InteractiveBackGestureEnabler())
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
@@ -139,6 +142,26 @@ struct SeriesDetailView: View {
                 .accessibilityIdentifier("detail-keyboard-done")
             }
         }
+        .overlay(alignment: .top) {
+            if let copySuccessMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text(copySuccessMessage)
+                        .font(.subheadline.weight(.semibold))
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(.regularMaterial, in: Capsule())
+                .overlay { Capsule().strokeBorder(.quaternary, lineWidth: 0.5) }
+                .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+                .padding(.top, 8)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .zIndex(30)
+                .accessibilityIdentifier("copy-title-success-toast")
+            }
+        }
         .sheet(isPresented: $isShowingSeriesEdit) {
             EditSeriesView(series: series)
         }
@@ -173,7 +196,10 @@ struct SeriesDetailView: View {
                 updateAppointmentNotification(for: personalRecord, date: personalRecord.nextSeasonDate)
             }
         }
-        .onDisappear { flushPersonalChanges() }
+        .onDisappear {
+            copySuccessTask?.cancel()
+            flushPersonalChanges()
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { flushPersonalChanges() }
         }
@@ -723,6 +749,17 @@ struct SeriesDetailView: View {
 
     private func copySeriesTitle() {
         UIPasteboard.general.string = series.title
+        copySuccessTask?.cancel()
+        withAnimation(.easeOut(duration: 0.18)) {
+            copySuccessMessage = "已复制作品名称"
+        }
+        copySuccessTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.5))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.18)) {
+                copySuccessMessage = nil
+            }
+        }
     }
 
     private var redFruitURL: URL? {
@@ -1256,12 +1293,18 @@ private struct RelatedScreenshotSection: View {
 
     private func backfillVideoPreviews() async {
         let current = screenshotAttachments
-        guard current.contains(where: { $0.isVideo && $0.previewData == nil }) else { return }
+        guard current.contains(where: {
+            ($0.isVideo || $0.pairedVideo != nil)
+                && ($0.previewData == nil || $0.durationSeconds == nil)
+        }) else { return }
         var updated = current
         var didChange = false
-        for index in updated.indices where updated[index].isVideo && updated[index].previewData == nil {
+        for index in updated.indices where
+            (updated[index].isVideo || updated[index].pairedVideo != nil)
+                && (updated[index].previewData == nil || updated[index].durationSeconds == nil) {
             let withPreview = await RelatedScreenshotImage.addingVideoThumbnail(to: updated[index])
-            if withPreview.previewData != nil {
+            if withPreview.previewData != updated[index].previewData
+                || withPreview.durationSeconds != updated[index].durationSeconds {
                 updated[index] = withPreview
                 didChange = true
             }
@@ -1514,6 +1557,8 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
         static let reuseIdentifier = "related-screenshot"
         private let imageView = UIImageView()
         private let fileLabel = UILabel()
+        private let durationLabel = UILabel()
+        private let livePhotoLabel = UILabel()
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -1543,6 +1588,31 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
                 fileLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
                 fileLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -16)
             ])
+            durationLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+            durationLabel.textColor = .white
+            durationLabel.textAlignment = .right
+            durationLabel.backgroundColor = UIColor.black.withAlphaComponent(0.62)
+            durationLabel.layer.cornerRadius = 5
+            durationLabel.clipsToBounds = true
+            durationLabel.translatesAutoresizingMaskIntoConstraints = false
+            contentView.addSubview(durationLabel)
+            NSLayoutConstraint.activate([
+                durationLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -7),
+                durationLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -7),
+                durationLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 22)
+            ])
+            livePhotoLabel.font = .preferredFont(forTextStyle: .caption2)
+            livePhotoLabel.textColor = .white
+            livePhotoLabel.backgroundColor = UIColor.black.withAlphaComponent(0.62)
+            livePhotoLabel.layer.cornerRadius = 5
+            livePhotoLabel.clipsToBounds = true
+            livePhotoLabel.translatesAutoresizingMaskIntoConstraints = false
+            contentView.addSubview(livePhotoLabel)
+            NSLayoutConstraint.activate([
+                livePhotoLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 7),
+                livePhotoLabel.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 7),
+                livePhotoLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 22)
+            ])
             isAccessibilityElement = true
             accessibilityTraits = .button
         }
@@ -1555,8 +1625,27 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
             imageView.image = thumbnail ?? UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 32))
             imageView.contentMode = thumbnail == nil ? .center : .scaleAspectFill
             imageView.tintColor = .white
-            fileLabel.text = attachment.isVideo ? "视频"
-                : attachment.pairedVideo != nil ? "实况" : thumbnail == nil ? attachment.filename : nil
+            fileLabel.text = !attachment.isVideo && attachment.pairedVideo == nil && thumbnail == nil
+                ? attachment.filename : nil
+            fileLabel.isHidden = fileLabel.text == nil
+            durationLabel.text = attachment.isVideo
+                ? RelatedScreenshotImage.durationText(for: attachment.durationSeconds)
+                : nil
+            durationLabel.isHidden = durationLabel.text == nil
+            if attachment.pairedVideo != nil {
+                let live = NSMutableAttributedString()
+                if let image = UIImage(systemName: "livephoto") {
+                    let icon = NSTextAttachment()
+                    icon.image = image.withTintColor(.white)
+                    live.append(NSAttributedString(attachment: icon))
+                    live.append(NSAttributedString(string: " "))
+                }
+                live.append(NSAttributedString(string: "实况"))
+                livePhotoLabel.attributedText = live
+            } else {
+                livePhotoLabel.attributedText = nil
+            }
+            livePhotoLabel.isHidden = attachment.pairedVideo == nil
             updateAccessibility(index: index, attachment: attachment, totalCount: totalCount)
         }
 
@@ -1771,6 +1860,18 @@ private struct RelatedLivePhotoPreview: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {}
+}
+
+private struct InteractiveBackGestureEnabler: UIViewRepresentable {
+    func makeUIView(context: Context) -> ProbeView { ProbeView() }
+    func updateUIView(_ view: ProbeView, context: Context) {
+        DispatchQueue.main.async {
+            guard let navigationController = view.navigationController else { return }
+            navigationController.interactivePopGestureRecognizer?.isEnabled = true
+            navigationController.interactivePopGestureRecognizer?.delegate = nil
+        }
+    }
+    final class ProbeView: UIView {}
 }
 
 private struct DetailPill: View {

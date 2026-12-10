@@ -11,19 +11,22 @@ struct RelatedScreenshotAttachment: Codable, Equatable, Sendable {
     var previewData: Data? = nil
     var pairedVideo: Data?
     var pairedVideoFilename: String?
+    var durationSeconds: Double?
 
     init(
         data: Data,
         filename: String? = nil,
         previewData: Data? = nil,
         pairedVideo: Data? = nil,
-        pairedVideoFilename: String? = nil
+        pairedVideoFilename: String? = nil,
+        durationSeconds: Double? = nil
     ) {
         self.data = data
         self.filename = filename
         self.previewData = previewData
         self.pairedVideo = pairedVideo
         self.pairedVideoFilename = pairedVideoFilename
+        self.durationSeconds = durationSeconds
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -32,6 +35,7 @@ struct RelatedScreenshotAttachment: Codable, Equatable, Sendable {
         case previewData
         case pairedVideo
         case pairedVideoFilename
+        case durationSeconds
     }
 
     init(from decoder: Decoder) throws {
@@ -41,6 +45,7 @@ struct RelatedScreenshotAttachment: Codable, Equatable, Sendable {
         previewData = try container.decodeIfPresent(Data.self, forKey: .previewData)
         pairedVideo = try container.decodeIfPresent(Data.self, forKey: .pairedVideo)
         pairedVideoFilename = try container.decodeIfPresent(String.self, forKey: .pairedVideoFilename)
+        durationSeconds = try container.decodeIfPresent(Double.self, forKey: .durationSeconds)
     }
 
     static let maximumFileSize = 512 * 1024 * 1024
@@ -57,6 +62,7 @@ struct RelatedScreenshotAttachment: Codable, Equatable, Sendable {
         hasher.combine(previewData?.count ?? 0)
         hasher.combine(pairedVideoFilename)
         hasher.combine(pairedVideo?.count ?? 0)
+        hasher.combine(durationSeconds)
         if let pairedVideo {
             hasher.combine(pairedVideo.prefix(256))
             hasher.combine(pairedVideo.suffix(256))
@@ -262,6 +268,10 @@ enum RelatedScreenshotImage {
                 data: try await data(for: image), filename: image.originalFilename,
                 pairedVideo: try await data(for: video), pairedVideoFilename: video.originalFilename
             )
+            attachment.durationSeconds = await videoDuration(
+                from: attachment.pairedVideo ?? Data(),
+                filename: attachment.pairedVideoFilename
+            )
             guard attachment.fileSize <= RelatedScreenshotAttachment.maximumFileSize else {
                 throw RelatedScreenshotImageError.fileTooLarge
             }
@@ -321,7 +331,8 @@ enum RelatedScreenshotImage {
             return .init(
                 data: data,
                 filename: filename,
-                previewData: await videoThumbnail(from: data)
+                previewData: await videoThumbnail(from: data),
+                durationSeconds: await videoDuration(from: data, filename: filename)
             )
         }
         throw RelatedScreenshotImageError.invalidImage
@@ -330,13 +341,46 @@ enum RelatedScreenshotImage {
     static func addingVideoThumbnail(
         to attachment: RelatedScreenshotAttachment
     ) async -> RelatedScreenshotAttachment {
-        guard attachment.isVideo, attachment.previewData == nil,
-              let previewData = await videoThumbnail(from: attachment.data) else {
-            return attachment
-        }
         var updated = attachment
-        updated.previewData = previewData
+        if attachment.isVideo, attachment.previewData == nil,
+           let previewData = await videoThumbnail(from: attachment.data) {
+            updated.previewData = previewData
+        }
+        if updated.durationSeconds == nil {
+            let data = updated.isVideo ? updated.data : (updated.pairedVideo ?? Data())
+            let filename = updated.isVideo ? updated.filename : updated.pairedVideoFilename
+            if !data.isEmpty {
+                updated.durationSeconds = await videoDuration(from: data, filename: filename)
+            }
+        }
         return updated
+    }
+
+    static func durationText(for seconds: Double?) -> String? {
+        guard let seconds, seconds.isFinite, seconds >= 0 else { return nil }
+        let total = Int(seconds.rounded())
+        let minutes = total / 60
+        let remaining = total % 60
+        if minutes > 0 { return String(format: "%d:%02d", minutes, remaining) }
+        return String(format: "0:%02d", remaining)
+    }
+
+    private static func videoDuration(from data: Data, filename: String?) async -> Double? {
+        guard !data.isEmpty else { return nil }
+        return await Task.detached(priority: .utility) {
+            let extensionName = filename.map { URL(fileURLWithPath: $0).pathExtension }
+                .flatMap { $0.isEmpty ? nil : $0 } ?? "mov"
+            let file = FileManager.default.temporaryDirectory
+                .appendingPathComponent("rft-duration-\(UUID().uuidString).\(extensionName)")
+            defer { try? FileManager.default.removeItem(at: file) }
+            do {
+                try data.write(to: file, options: .atomic)
+                let duration = AVAsset(url: file).duration.seconds
+                return duration.isFinite && duration >= 0 ? duration : nil
+            } catch {
+                return nil
+            }
+        }.value
     }
 
     private static func videoThumbnail(from data: Data) async -> Data? {

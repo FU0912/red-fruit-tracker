@@ -72,7 +72,6 @@ struct RootView: View {
     @State private var pendingShareURL: URL?
     @State private var presentedShareURL: URL?
     @State private var pendingShareRetryToken = 0
-    @State private var statsNavigationToken = UUID()
     @State private var requestedSeriesOpenID: String?
 
     var body: some View {
@@ -94,7 +93,6 @@ struct RootView: View {
                 requestedSeriesOpenID = sourceID
                 selectedTab = 0
             }
-                .id(statsNavigationToken)
                 .tabItem {
                     Label("统计", systemImage: "chart.xyaxis.line")
                 }
@@ -152,11 +150,6 @@ struct RootView: View {
                     await AutomaticFileBackupService.runIfDue(context: modelContext)
                     presentAutomaticBackupFailureIfNeeded()
                 }
-            }
-        }
-        .onChange(of: selectedTab) { _, newTab in
-            if newTab == 1 {
-                statsNavigationToken = UUID()
             }
         }
         .onOpenURL { callbackURL in
@@ -507,6 +500,7 @@ private struct LibraryView: View {
     @State private var deletionErrorMessage: String?
     @State private var showsScrollToTop = false
     @State private var showsScrollToBottom = false
+    @State private var isScrollSettled = true
 
     private var visibleSeries: [SeriesRecord] {
         let personalBySeriesID = Dictionary(
@@ -575,14 +569,18 @@ private struct LibraryView: View {
                             .id("library-top")
                             .background {
                                 LibraryScrollObserver(
+                                    onScrollStarted: { isScrollSettled = false },
                                     onFingerMovedDown: {
+                                        isScrollSettled = false
                                         showsScrollToTop = true
                                         showsScrollToBottom = false
                                     },
                                     onFingerMovedUp: {
+                                        isScrollSettled = false
                                         showsScrollToTop = false
                                         showsScrollToBottom = true
-                                    }
+                                    },
+                                    onScrollSettled: { isScrollSettled = true }
                                 )
                             }
 
@@ -636,14 +634,16 @@ private struct LibraryView: View {
             .overlay(alignment: .bottomTrailing) {
                 VStack(spacing: 10) {
                     if showsScrollToBottom, let lastSeries = visibleSeries.last {
-                        quickScrollButton("arrow.down.to.line", identifier: "library-scroll-bottom") {
+                        quickScrollButton("arrow.down.to.line", identifier: "library-scroll-bottom", enabled: isScrollSettled) {
                             proxy.scrollTo(lastSeries.sourceSeriesID, anchor: .bottom)
+                            isScrollSettled = true
                         }
                         .transition(.scale(scale: 0.8).combined(with: .opacity))
                     }
                     if showsScrollToTop {
-                        quickScrollButton("arrow.up.to.line", identifier: "library-scroll-top") {
+                        quickScrollButton("arrow.up.to.line", identifier: "library-scroll-top", enabled: isScrollSettled) {
                             proxy.scrollTo("library-top", anchor: .top)
+                            isScrollSettled = true
                         }
                         .transition(.scale(scale: 0.8).combined(with: .opacity))
                     }
@@ -745,6 +745,7 @@ private struct LibraryView: View {
     private func quickScrollButton(
         _ symbol: String,
         identifier: String,
+        enabled: Bool,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -757,6 +758,8 @@ private struct LibraryView: View {
                 .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
         }
         .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
         .accessibilityLabel(identifier == "library-scroll-top" ? "返回书架顶部" : "跳转到书架底部")
         .accessibilityIdentifier(identifier)
     }
@@ -976,8 +979,10 @@ private struct LibraryHeader: View {
 }
 
 private struct LibraryScrollObserver: UIViewRepresentable {
+    let onScrollStarted: () -> Void
     let onFingerMovedDown: () -> Void
     let onFingerMovedUp: () -> Void
+    let onScrollSettled: () -> Void
 
     func makeUIView(context: Context) -> ProbeView {
         let view = ProbeView()
@@ -1051,7 +1056,9 @@ private struct LibraryScrollObserver: UIViewRepresentable {
             switch gesture.state {
             case .began:
                 lastTranslationY = 0
+                parent.onScrollStarted()
             case .changed:
+                parent.onScrollStarted()
                 let translationY = gesture.translation(in: scrollView).y
                 let previousTranslationY = lastTranslationY ?? translationY
                 let translationDelta = translationY - previousTranslationY
@@ -1064,8 +1071,21 @@ private struct LibraryScrollObserver: UIViewRepresentable {
                 }
             case .ended, .cancelled, .failed:
                 lastTranslationY = nil
+                waitForSettledScrollView()
             default:
                 break
+            }
+        }
+
+        private func waitForSettledScrollView(attempt: Int = 0) {
+            guard let scrollView else { return }
+            if !scrollView.isDragging && !scrollView.isDecelerating {
+                parent.onScrollSettled()
+                return
+            }
+            guard attempt < 80 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                self?.waitForSettledScrollView(attempt: attempt + 1)
             }
         }
     }
