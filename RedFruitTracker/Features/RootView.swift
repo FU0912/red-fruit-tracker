@@ -536,7 +536,7 @@ private struct LibraryView: View {
 
         NavigationStack {
             ScrollViewReader { proxy in
-            Group {
+            ZStack(alignment: .topLeading) {
                 if series.isEmpty {
                     VStack(spacing: 0) {
                         LibraryHeader(
@@ -1024,6 +1024,7 @@ private struct LibraryScrollObserver: UIViewRepresentable {
                 if let scrollView = Self.enclosingVerticalScrollView(for: probe) {
                     self.scrollView = scrollView
                     scrollView.delaysContentTouches = false
+                    scrollView.panGestureRecognizer.delaysTouchesBegan = false
                     scrollView.panGestureRecognizer.cancelsTouchesInView = false
                     scrollView.panGestureRecognizer.addTarget(self, action: #selector(self.trackScroll(_:)))
                 } else {
@@ -3086,6 +3087,17 @@ struct AddSeriesView: View {
             } catch {
                 await MainActor.run {
                     guard lastFetchedURL == normalizedURL else { return }
+                    if let metadataError = error as? PublicMetadataError,
+                       case .reservationShareIgnored = metadataError {
+                        detectedTitle = ""
+                        detectedSeasons = []
+                        notice = metadataError.localizedDescription
+                        isFetching = false
+                        if compactAutoImport {
+                            onCompactAutoImportFinished("预约链接已忽略")
+                        }
+                        return
+                    }
                     detectedTitle = TitleNormalizer.fallback(from: url) ?? ""
                     detectedSeasons = []
                     includeFirstSeason = false

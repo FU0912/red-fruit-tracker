@@ -271,6 +271,7 @@ private struct OfficialSeasonPage: Sendable {
 
 enum PublicMetadataError: LocalizedError {
     case unsupportedURL
+    case reservationShareIgnored
     case invalidResponse
     case httpStatus(Int)
     case noMetadata
@@ -279,6 +280,8 @@ enum PublicMetadataError: LocalizedError {
         switch self {
         case .unsupportedURL:
             return "这个链接不是可读取的网页链接。"
+        case .reservationShareIgnored:
+            return "预约链接不会自动导入，请在作品详情中手动设置预约。"
         case .invalidResponse:
             return "公开页面暂时无法读取。"
         case .httpStatus(let code):
@@ -335,6 +338,9 @@ actor PublicMetadataService {
         } catch {
             throw MetadataRefreshError(step: "读取作品来源", error: error)
         }
+        if HTMLMetadata.isVideoReminderSharePage(in: html) {
+            throw PublicMetadataError.reservationShareIgnored
+        }
         if HTMLMetadata.isCreatorSharePage(in: html) {
             guard let metadata = HTMLMetadata.creatorShareMetadata(in: html, baseURL: url) else {
                 throw MetadataRefreshError(
@@ -349,11 +355,8 @@ actor PublicMetadataService {
             }
             return metadata
         }
-        let isReminderPage = HTMLMetadata.isVideoReminderSharePage(in: html)
-        let detailURL = isReminderPage
-            ? nil
-            : HTMLMetadata.officialSeriesID(in: url).map(HTMLMetadata.officialDetailURL(seriesID:))
-                ?? HTMLMetadata.officialDetailURL(in: html)
+        let detailURL = HTMLMetadata.officialSeriesID(in: url).map(HTMLMetadata.officialDetailURL(seriesID:))
+            ?? HTMLMetadata.officialDetailURL(in: html)
         var detailHTML = html
         var detailBaseURL = url
         var seasonIssues: [String] = []
@@ -423,24 +426,10 @@ actor PublicMetadataService {
             seasons = HTMLMetadata.seasons(in: metadataHTML, baseURL: detailBaseURL)
         }
 
-        if isReminderPage, groupID == nil {
-            for relatedID in HTMLMetadata.reminderRelatedSeriesIDs(in: html).prefix(4) {
-                let relatedURL = HTMLMetadata.officialDetailURL(seriesID: relatedID)
-                guard let relatedHTML = try? await requestHTML(from: relatedURL, refresh: refresh),
-                      let relatedPage = HTMLMetadata.officialSeasonPage(in: relatedHTML, baseURL: relatedURL),
-                      let relatedGroupID = relatedPage.groupID else { continue }
-                groupID = relatedGroupID
-                break
-            }
-        }
         if refresh && (seasons.isEmpty || seasons.allSatisfy({ $0.episodeCount <= 0 })) {
             seasonIssues.append("读取季集资料 · 官网未返回可识别的集数。")
         }
 
-        let nextSeasonDate = isReminderPage ? HTMLMetadata.appointmentDate(in: html) : nil
-        let nextSeasonDateUnknown = isReminderPage
-            && nextSeasonDate == nil
-            && HTMLMetadata.appointmentIsUnknown(in: html)
         let metadata = PublicSeriesMetadata(
             title: groupedTitle ?? title,
             coverURL: coverURL,
@@ -459,7 +448,7 @@ actor PublicMetadataService {
                 ?? HTMLMetadata.currentSeriesSocialInfoIntValue(for: ["rating_count", "ratingCount"], in: html),
             officialHeatScore: HTMLMetadata.officialHeatScore(in: html, fallbackHTML: metadataHTML),
             officialHeatText: HTMLMetadata.officialHeatText(in: html, fallbackHTML: metadataHTML),
-            completionStatus: isReminderPage ? nil : (HTMLMetadata.completionStatus(in: metadataHTML) ?? HTMLMetadata.completionStatus(in: html)),
+            completionStatus: HTMLMetadata.completionStatus(in: metadataHTML) ?? HTMLMetadata.completionStatus(in: html),
             onlineDate: HTMLMetadata.onlineDate(in: metadataHTML) ?? HTMLMetadata.onlineDate(in: html),
             originalTitle: HTMLMetadata.originalTitle(in: metadataHTML)
                 ?? HTMLMetadata.originalTitle(in: html),
@@ -476,9 +465,7 @@ actor PublicMetadataService {
             confirmedSeasonNumbersByID: confirmedSeasonNumbersByID,
             rejectedSeasonIDs: rejectedSeasonIDs,
             currentSeasonNumber: currentSeasonNumber,
-            sourceGroupID: groupID,
-            nextSeasonDate: nextSeasonDate,
-            nextSeasonDateUnknown: nextSeasonDateUnknown
+            sourceGroupID: groupID
         )
 
         guard rawTitle != nil
@@ -1261,7 +1248,8 @@ enum HTMLMetadata {
                   let id = firstScalarText(for: ["series_id"], in: video), isOfficialSeriesID(id),
                   let title = firstScalarText(for: ["series_title", "series_name", "title"], in: video)
                     ?? firstScalarText(for: ["name"], in: row),
-                  let number = numberOfSeason(title: title, baseTitle: baseTitle) else { continue }
+                  let number = numberOfSeason(title: title, baseTitle: baseTitle)
+                    ?? explicitSeasonNumber(in: title) else { continue }
             matches[id] = number
         }
         let numberedPagesRemain = (json["pageNum"] as? Int ?? 0) < (json["totalPages"] as? Int ?? 0)
