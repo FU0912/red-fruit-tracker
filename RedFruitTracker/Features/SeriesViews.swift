@@ -1601,8 +1601,9 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
                 durationLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -7),
                 durationLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 22)
             ])
-            livePhotoLabel.font = .preferredFont(forTextStyle: .caption2)
+            livePhotoLabel.font = .systemFont(ofSize: 11, weight: .semibold)
             livePhotoLabel.textColor = .white
+            livePhotoLabel.textAlignment = .center
             livePhotoLabel.backgroundColor = UIColor.black.withAlphaComponent(0.62)
             livePhotoLabel.layer.cornerRadius = 5
             livePhotoLabel.clipsToBounds = true
@@ -1611,7 +1612,8 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
             NSLayoutConstraint.activate([
                 livePhotoLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 7),
                 livePhotoLabel.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 7),
-                livePhotoLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 22)
+                livePhotoLabel.heightAnchor.constraint(equalToConstant: 24),
+                livePhotoLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 58)
             ])
             isAccessibilityElement = true
             accessibilityTraits = .button
@@ -1637,10 +1639,11 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
                 if let image = UIImage(systemName: "livephoto") {
                     let icon = NSTextAttachment()
                     icon.image = image.withTintColor(.white)
+                    icon.bounds = CGRect(x: 0, y: 1, width: 13, height: 13)
                     live.append(NSAttributedString(attachment: icon))
                     live.append(NSAttributedString(string: " "))
                 }
-                live.append(NSAttributedString(string: "实况"))
+                live.append(NSAttributedString(string: "Live"))
                 livePhotoLabel.attributedText = live
             } else {
                 livePhotoLabel.attributedText = nil
