@@ -1866,7 +1866,11 @@ private struct InteractiveBackGestureEnabler: UIViewRepresentable {
     func makeUIView(context: Context) -> ProbeView { ProbeView() }
     func updateUIView(_ view: ProbeView, context: Context) {
         DispatchQueue.main.async {
-            guard let navigationController = view.navigationController else { return }
+            var controller = view.next as? UIViewController
+            while let current = controller, current.navigationController == nil {
+                controller = current.parent
+            }
+            guard let navigationController = controller?.navigationController else { return }
             navigationController.interactivePopGestureRecognizer?.isEnabled = true
             navigationController.interactivePopGestureRecognizer?.delegate = nil
         }
