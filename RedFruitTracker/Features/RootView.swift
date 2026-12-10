@@ -1955,6 +1955,7 @@ private struct StatsView: View {
                     .padding(AppLayout.pageInset)
             }
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .background(InteractiveBackGestureEnabler())
             .toolbar(.hidden, for: .navigationBar)
         }
         .fullScreenCover(item: $openPage) { page in
@@ -2207,6 +2208,7 @@ private struct UpdateNotificationListView: View {
                 notificationContent
             }
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+            .background(InteractiveBackGestureEnabler())
             .toolbar(.visible, for: .navigationBar)
             .navigationTitle("我的预约")
             .navigationBarTitleDisplayMode(.inline)
@@ -2547,6 +2549,7 @@ private struct FilteredSeriesView: View {
             }
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .background(InteractiveBackGestureEnabler())
         .toolbar(.visible, for: .navigationBar)
         .navigationTitle(filter.title)
         .navigationBarTitleDisplayMode(.inline)

@@ -1862,7 +1862,7 @@ private struct RelatedLivePhotoPreview: UIViewRepresentable {
     func updateUIView(_ uiView: UIView, context: Context) {}
 }
 
-private struct InteractiveBackGestureEnabler: UIViewRepresentable {
+struct InteractiveBackGestureEnabler: UIViewRepresentable {
     func makeUIView(context: Context) -> ProbeView { ProbeView() }
     func updateUIView(_ view: ProbeView, context: Context) {
         DispatchQueue.main.async {
