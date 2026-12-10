@@ -2269,6 +2269,7 @@ struct SeasonDetailView: View {
             .padding(AppLayout.pageInset)
         }
         .background(Color(uiColor: .systemGroupedBackground))
+        .background(InteractiveBackGestureEnabler())
         .navigationTitle("第\(season.seasonNumber)季")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

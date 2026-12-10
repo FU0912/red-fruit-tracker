@@ -2103,6 +2103,7 @@ private struct TagStatisticsRankingView: View {
         }
     }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .background(InteractiveBackGestureEnabler())
         .navigationTitle("观看类型排行")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
