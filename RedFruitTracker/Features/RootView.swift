@@ -498,8 +498,8 @@ private struct LibraryView: View {
     @State private var selectedSeries: SeriesRecord?
     @State private var seriesToDelete: SeriesRecord?
     @State private var deletionErrorMessage: String?
-    @State private var showsScrollToTop = false
-    @State private var showsScrollToBottom = false
+    @State private var visibleQuickScrollAction: LibraryQuickScrollAction?
+    @State private var libraryScrollController = LibraryScrollController()
 
     private var visibleSeries: [SeriesRecord] {
         let personalBySeriesID = Dictionary(
@@ -528,7 +528,6 @@ private struct LibraryView: View {
         )
 
         NavigationStack {
-            ScrollViewReader { proxy in
             ZStack(alignment: .topLeading) {
                 if series.isEmpty {
                     VStack(spacing: 0) {
@@ -568,13 +567,12 @@ private struct LibraryView: View {
                             .id("library-top")
                             .background {
                                 LibraryScrollObserver(
+                                    controller: libraryScrollController,
                                     onFingerMovedDown: {
-                                        showsScrollToTop = true
-                                        showsScrollToBottom = false
+                                        visibleQuickScrollAction = .top
                                     },
                                     onFingerMovedUp: {
-                                        showsScrollToTop = false
-                                        showsScrollToBottom = true
+                                        visibleQuickScrollAction = .bottom
                                     }
                                 )
                             }
@@ -628,49 +626,59 @@ private struct LibraryView: View {
             .toolbar(.hidden, for: .navigationBar)
             .overlay(alignment: .bottomTrailing) {
                 VStack(spacing: 10) {
-                    if showsScrollToBottom, let lastSeries = visibleSeries.last {
-                        quickScrollButton("arrow.down.to.line", identifier: "library-scroll-bottom") {
-                            proxy.scrollTo(lastSeries.sourceSeriesID, anchor: .bottom)
-                        }
+                    if visibleQuickScrollAction == .bottom, !visibleSeries.isEmpty {
+                        LibraryScrollQuickButton(
+                            symbol: "arrow.down.to.line",
+                            label: "跳转到书架底部",
+                            identifier: "library-scroll-bottom",
+                            controller: libraryScrollController,
+                            action: libraryScrollController.scrollToBottom
+                        )
+                        .frame(width: 48, height: 48)
                         .transition(.scale(scale: 0.8).combined(with: .opacity))
                     }
-                    if showsScrollToTop {
-                        quickScrollButton("arrow.up.to.line", identifier: "library-scroll-top") {
-                            proxy.scrollTo("library-top", anchor: .top)
-                        }
+                    if visibleQuickScrollAction == .top {
+                        LibraryScrollQuickButton(
+                            symbol: "arrow.up.to.line",
+                            label: "返回书架顶部",
+                            identifier: "library-scroll-top",
+                            controller: libraryScrollController,
+                            action: libraryScrollController.scrollToTop
+                        )
+                        .frame(width: 48, height: 48)
                         .transition(.scale(scale: 0.8).combined(with: .opacity))
                     }
                     if !visibleSeries.isEmpty {
-                    Image(systemName: "plus")
-                        .font(.title2.weight(.medium))
-                        .foregroundStyle(Color.accentColor)
-                        .frame(width: 54, height: 54)
-                        .background(.regularMaterial, in: Circle())
-                        .overlay {
-                            Circle()
-                                .stroke(Color.accentColor.opacity(0.35), lineWidth: 1)
-                        }
-                        .clipShape(Circle())
-                        .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
-                        .contentShape(Circle())
-                        .gesture(
-                            LongPressGesture(minimumDuration: 0.35, maximumDistance: 20)
-                                .exclusively(before: TapGesture())
-                                .onEnded { gesture in
-                                    switch gesture {
-                                    case .first(true):
-                                        onAdd()
-                                    case .second:
-                                        onImportFromClipboard()
-                                    default:
-                                        break
+                        Image(systemName: "plus")
+                            .font(.title2.weight(.medium))
+                            .foregroundStyle(Color.accentColor)
+                            .frame(width: 54, height: 54)
+                            .background(.regularMaterial, in: Circle())
+                            .overlay {
+                                Circle()
+                                    .stroke(Color.accentColor.opacity(0.35), lineWidth: 1)
+                            }
+                            .clipShape(Circle())
+                            .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+                            .contentShape(Circle())
+                            .gesture(
+                                LongPressGesture(minimumDuration: 0.35, maximumDistance: 20)
+                                    .exclusively(before: TapGesture())
+                                    .onEnded { gesture in
+                                        switch gesture {
+                                        case .first(true):
+                                            onAdd()
+                                        case .second:
+                                            onImportFromClipboard()
+                                        default:
+                                            break
+                                        }
                                     }
-                                }
-                        )
-                        .accessibilityElement()
-                        .accessibilityLabel("添加作品")
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityIdentifier("add-series-button")
+                            )
+                            .accessibilityElement()
+                            .accessibilityLabel("添加作品")
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityIdentifier("add-series-button")
                     }
                 }
                 .padding(.trailing, 18)
@@ -718,12 +726,10 @@ private struct LibraryView: View {
                 selectedSeries = nil
             }
             .onChange(of: searchText) { _, _ in
-                showsScrollToTop = false
-                showsScrollToBottom = false
+                visibleQuickScrollAction = nil
             }
             .onChange(of: searchScope) { _, _ in
-                showsScrollToTop = false
-                showsScrollToBottom = false
+                visibleQuickScrollAction = nil
             }
             .onChange(of: requestedSeriesID) { _, sourceID in
                 guard let sourceID,
@@ -731,27 +737,7 @@ private struct LibraryView: View {
                 selectedSeries = matchingSeries
                 requestedSeriesID = nil
             }
-            }
         }
-    }
-
-    private func quickScrollButton(
-        _ symbol: String,
-        identifier: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 48, height: 48)
-                .background(.regularMaterial, in: Circle())
-                .overlay { Circle().stroke(Color.accentColor.opacity(0.3), lineWidth: 1) }
-                .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(identifier == "library-scroll-top" ? "返回书架顶部" : "跳转到书架底部")
-        .accessibilityIdentifier(identifier)
     }
 
     private func delete(_ series: SeriesRecord) {
@@ -968,7 +954,103 @@ private struct LibraryHeader: View {
     }
 }
 
+private final class LibraryScrollController {
+    weak var scrollView: UIScrollView?
+
+    func stopScrolling() {
+        guard let scrollView else { return }
+        scrollView.setContentOffset(scrollView.contentOffset, animated: false)
+    }
+
+    func scrollToTop() {
+        guard let scrollView else { return }
+        scrollView.setContentOffset(
+            CGPoint(x: 0, y: -scrollView.adjustedContentInset.top),
+            animated: false
+        )
+    }
+
+    func scrollToBottom() {
+        guard let scrollView else { return }
+        let bottom = scrollView.contentSize.height
+            - scrollView.bounds.height
+            + scrollView.adjustedContentInset.bottom
+        let minimum = -scrollView.adjustedContentInset.top
+        scrollView.setContentOffset(CGPoint(x: 0, y: max(minimum, bottom)), animated: false)
+    }
+}
+
+private enum LibraryQuickScrollAction: Equatable {
+    case top
+    case bottom
+}
+
+private struct LibraryScrollQuickButton: UIViewRepresentable {
+    let symbol: String
+    let label: String
+    let identifier: String
+    let controller: LibraryScrollController
+    let action: () -> Void
+
+    func makeUIView(context: Context) -> ButtonView {
+        let view = ButtonView()
+        view.button.addTarget(view, action: #selector(ButtonView.stopDeceleration), for: .touchDown)
+        view.button.addTarget(view, action: #selector(ButtonView.activate), for: .touchUpInside)
+        return view
+    }
+
+    func updateUIView(_ view: ButtonView, context: Context) {
+        view.controller = controller
+        view.action = action
+        view.button.setImage(UIImage(systemName: symbol), for: .normal)
+        view.button.accessibilityLabel = label
+        view.button.accessibilityIdentifier = identifier
+    }
+
+    final class ButtonView: UIView {
+        let button = UIButton(type: .system)
+        var controller: LibraryScrollController?
+        var action: (() -> Void)?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.tintColor = .systemBlue
+            button.backgroundColor = UIColor.secondarySystemGroupedBackground.withAlphaComponent(0.96)
+            button.layer.cornerRadius = 24
+            button.layer.borderWidth = 0.5
+            button.layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
+            button.layer.shadowColor = UIColor.black.cgColor
+            button.layer.shadowOpacity = 0.14
+            button.layer.shadowRadius = 8
+            button.layer.shadowOffset = CGSize(width: 0, height: 3)
+            button.setPreferredSymbolConfiguration(
+                UIImage.SymbolConfiguration(textStyle: .title3, scale: .medium),
+                forImageIn: .normal
+            )
+            addSubview(button)
+            NSLayoutConstraint.activate([
+                button.leadingAnchor.constraint(equalTo: leadingAnchor),
+                button.trailingAnchor.constraint(equalTo: trailingAnchor),
+                button.topAnchor.constraint(equalTo: topAnchor),
+                button.bottomAnchor.constraint(equalTo: bottomAnchor)
+            ])
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        @objc func stopDeceleration() {
+            controller?.stopScrolling()
+        }
+
+        @objc func activate() {
+            action?()
+        }
+    }
+}
+
 private struct LibraryScrollObserver: UIViewRepresentable {
+    let controller: LibraryScrollController
     let onFingerMovedDown: () -> Void
     let onFingerMovedUp: () -> Void
 
@@ -976,12 +1058,14 @@ private struct LibraryScrollObserver: UIViewRepresentable {
         let view = ProbeView()
         view.isUserInteractionEnabled = false
         context.coordinator.parent = self
+        context.coordinator.controller = controller
         context.coordinator.attach(from: view, attempt: 0)
         return view
     }
 
     func updateUIView(_ view: ProbeView, context: Context) {
         context.coordinator.parent = self
+        context.coordinator.controller = controller
         if context.coordinator.scrollView == nil {
             context.coordinator.attach(from: view, attempt: 0)
         }
@@ -996,17 +1080,25 @@ private struct LibraryScrollObserver: UIViewRepresentable {
     final class ProbeView: UIView {}
 
     final class Coordinator: NSObject {
+        private enum FingerDirection: Equatable {
+            case up
+            case down
+        }
+
         var parent: LibraryScrollObserver
+        var controller: LibraryScrollController
         weak var scrollView: UIScrollView?
         private var lastTranslationY: CGFloat?
+        private var lastReportedDirection: FingerDirection?
 
         init(parent: LibraryScrollObserver) {
             self.parent = parent
+            self.controller = parent.controller
         }
 
         func detach() {
-            scrollView?.panGestureRecognizer.cancelsTouchesInView = true
             scrollView?.panGestureRecognizer.removeTarget(self, action: #selector(trackScroll(_:)))
+            controller.scrollView = nil
             scrollView = nil
         }
 
@@ -1016,10 +1108,7 @@ private struct LibraryScrollObserver: UIViewRepresentable {
                 guard let self, let probe, self.scrollView == nil else { return }
                 if let scrollView = Self.enclosingVerticalScrollView(for: probe) {
                     self.scrollView = scrollView
-                    scrollView.delaysContentTouches = false
-                    scrollView.canCancelContentTouches = false
-                    scrollView.panGestureRecognizer.delaysTouchesBegan = false
-                    scrollView.panGestureRecognizer.cancelsTouchesInView = false
+                    self.controller.scrollView = scrollView
                     scrollView.panGestureRecognizer.addTarget(self, action: #selector(self.trackScroll(_:)))
                 } else {
                     self.attach(from: probe, attempt: attempt + 1)
@@ -1045,19 +1134,23 @@ private struct LibraryScrollObserver: UIViewRepresentable {
             switch gesture.state {
             case .began:
                 lastTranslationY = 0
+                lastReportedDirection = nil
             case .changed:
                 let translationY = gesture.translation(in: scrollView).y
                 let previousTranslationY = lastTranslationY ?? translationY
                 let translationDelta = translationY - previousTranslationY
                 lastTranslationY = translationY
                 guard abs(translationDelta) >= 4 else { return }
-                if translationDelta < 0 {
+                if translationDelta < 0, lastReportedDirection != .up {
+                    lastReportedDirection = .up
                     parent.onFingerMovedUp()
-                } else if translationDelta > 0 {
+                } else if translationDelta > 0, lastReportedDirection != .down {
+                    lastReportedDirection = .down
                     parent.onFingerMovedDown()
                 }
             case .ended, .cancelled, .failed:
                 lastTranslationY = nil
+                lastReportedDirection = nil
             default:
                 break
             }

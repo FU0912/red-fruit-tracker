@@ -1558,7 +1558,9 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
         private let imageView = UIImageView()
         private let fileLabel = UILabel()
         private let durationLabel = UILabel()
+        private let livePhotoIcon = UIImageView()
         private let livePhotoLabel = UILabel()
+        private let livePhotoBadge = UIStackView()
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -1601,19 +1603,35 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
                 durationLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -7),
                 durationLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 22)
             ])
+            livePhotoIcon.image = UIImage(systemName: "livephoto")
+            livePhotoIcon.tintColor = .white
+            livePhotoIcon.contentMode = .scaleAspectFit
+            livePhotoIcon.setContentHuggingPriority(.required, for: .horizontal)
+            livePhotoIcon.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                livePhotoIcon.widthAnchor.constraint(equalToConstant: 13),
+                livePhotoIcon.heightAnchor.constraint(equalToConstant: 13)
+            ])
+            livePhotoLabel.text = "Live"
             livePhotoLabel.font = .systemFont(ofSize: 11, weight: .semibold)
             livePhotoLabel.textColor = .white
-            livePhotoLabel.textAlignment = .center
-            livePhotoLabel.backgroundColor = UIColor.black.withAlphaComponent(0.62)
-            livePhotoLabel.layer.cornerRadius = 5
-            livePhotoLabel.clipsToBounds = true
-            livePhotoLabel.translatesAutoresizingMaskIntoConstraints = false
-            contentView.addSubview(livePhotoLabel)
+            livePhotoLabel.setContentHuggingPriority(.required, for: .horizontal)
+            livePhotoBadge.axis = .horizontal
+            livePhotoBadge.alignment = .center
+            livePhotoBadge.spacing = 4
+            livePhotoBadge.isLayoutMarginsRelativeArrangement = true
+            livePhotoBadge.layoutMargins = UIEdgeInsets(top: 0, left: 7, bottom: 0, right: 7)
+            livePhotoBadge.backgroundColor = UIColor.black.withAlphaComponent(0.62)
+            livePhotoBadge.layer.cornerRadius = 5
+            livePhotoBadge.clipsToBounds = true
+            livePhotoBadge.translatesAutoresizingMaskIntoConstraints = false
+            livePhotoBadge.addArrangedSubview(livePhotoIcon)
+            livePhotoBadge.addArrangedSubview(livePhotoLabel)
+            contentView.addSubview(livePhotoBadge)
             NSLayoutConstraint.activate([
-                livePhotoLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 7),
-                livePhotoLabel.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 7),
-                livePhotoLabel.heightAnchor.constraint(equalToConstant: 24),
-                livePhotoLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 58)
+                livePhotoBadge.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 7),
+                livePhotoBadge.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 7),
+                livePhotoBadge.heightAnchor.constraint(equalToConstant: 24)
             ])
             isAccessibilityElement = true
             accessibilityTraits = .button
@@ -1634,21 +1652,7 @@ private struct RelatedScreenshotStrip: UIViewRepresentable {
                 ? RelatedScreenshotImage.durationText(for: attachment.durationSeconds)
                 : nil
             durationLabel.isHidden = durationLabel.text == nil
-            if attachment.pairedVideo != nil {
-                let live = NSMutableAttributedString()
-                if let image = UIImage(systemName: "livephoto") {
-                    let icon = NSTextAttachment()
-                    icon.image = image.withTintColor(.white)
-                    icon.bounds = CGRect(x: 0, y: 1, width: 13, height: 13)
-                    live.append(NSAttributedString(attachment: icon))
-                    live.append(NSAttributedString(string: " "))
-                }
-                live.append(NSAttributedString(string: "Live"))
-                livePhotoLabel.attributedText = live
-            } else {
-                livePhotoLabel.attributedText = nil
-            }
-            livePhotoLabel.isHidden = attachment.pairedVideo == nil
+            livePhotoBadge.isHidden = attachment.pairedVideo == nil
             updateAccessibility(index: index, attachment: attachment, totalCount: totalCount)
         }
 
