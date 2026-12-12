@@ -1056,6 +1056,7 @@ private struct LibraryScrollObserver: UIViewRepresentable {
 
     final class ProbeView: UIView {}
 
+    @MainActor
     final class Coordinator: NSObject {
         private enum FingerDirection: Equatable {
             case up
