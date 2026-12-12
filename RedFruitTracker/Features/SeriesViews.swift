@@ -2,7 +2,6 @@ import Foundation
 import AVFoundation
 import AVKit
 import PhotosUI
-import QuickLook
 import SwiftData
 import SwiftUI
 import UIKit
@@ -1674,7 +1673,6 @@ private struct RelatedScreenshotViewer: View {
     @State private var fileURLs: [URL] = []
     @State private var stagedAttachment: RelatedScreenshotAttachment?
     @State private var fullResolutionPreview: UIImage?
-    @State private var quickLookURL: URL?
     @State private var notice: String?
     @State private var videoPlayer: AVPlayer?
 
@@ -1724,7 +1722,6 @@ private struct RelatedScreenshotViewer: View {
                 }
             }
         }
-        .quickLookPreview($quickLookURL)
         .task(id: selectedAttachment?.previewIdentity) {
             videoPlayer?.pause()
             videoPlayer = nil
@@ -1807,12 +1804,6 @@ private struct RelatedScreenshotViewer: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    if stagedAttachment == attachment, !attachment.isVideo,
-                       attachment.pairedVideo == nil, let file = fileURLs.first {
-                        Button("打开原文件") { quickLookURL = file }
-                            .buttonStyle(.bordered)
-                            .tint(DetailTheme.accent)
-                    }
                 }
             }
         }

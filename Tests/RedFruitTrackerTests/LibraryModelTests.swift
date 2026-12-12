@@ -29,6 +29,39 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(RelatedScreenshotImage.attachments(from: archivedData), [attachment])
     }
 
+    func testPhotoSaveUsesOriginalFileResourcesForAllMediaKinds() {
+        XCTAssertTrue(RelatedScreenshotImage.canSaveToPhotos(
+            RelatedScreenshotAttachment(data: Data([1, 2, 3]), filename: "clip.mp4")
+        ))
+        XCTAssertTrue(RelatedScreenshotImage.canSaveToPhotos(
+            RelatedScreenshotAttachment(
+                data: Data([4, 5, 6]),
+                filename: "live.heic",
+                pairedVideo: Data([7, 8, 9]),
+                pairedVideoFilename: "live-paired.mov"
+            )
+        ))
+    }
+
+    func testStagingMediaForPhotoSavePreservesEveryByteAndFilename() throws {
+        let photo = Data([1, 4, 9, 16])
+        let video = Data([25, 36, 49, 64])
+        let attachment = RelatedScreenshotAttachment(
+            data: photo,
+            filename: "live.heic",
+            pairedVideo: video,
+            pairedVideoFilename: "live-paired.mov"
+        )
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rft-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let urls = try attachment.stage(in: directory)
+        XCTAssertEqual(urls.map(\.lastPathComponent), ["live.heic", "live-paired.mov"])
+        XCTAssertEqual(try Data(contentsOf: urls[0]), photo)
+        XCTAssertEqual(try Data(contentsOf: urls[1]), video)
+    }
+
     func testRelatedIPGroupKeepsExistingGroupOrCreatesStableOne() {
         XCTAssertEqual(
             RelatedIPGroup.key(existingKey: "  novel-series  ", sourceSeriesID: "series-1"),

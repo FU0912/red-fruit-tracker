@@ -434,54 +434,47 @@ enum RelatedScreenshotImage {
             throw RelatedScreenshotImageError.photoLibraryDenied
         }
 
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rft-photos-\(UUID().uuidString)", isDirectory: true)
+        let urls = try attachment.stage(in: directory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        guard let primaryURL = urls.first else {
+            throw RelatedScreenshotImageError.invalidImage
+        }
+        let pairedVideoURL = attachment.pairedVideo == nil ? nil : urls.dropFirst().first
+        guard attachment.pairedVideo == nil || pairedVideoURL != nil else {
+            throw RelatedScreenshotImageError.invalidImage
+        }
+
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCreationRequest.forAsset()
             if attachment.isVideo {
                 request.addResource(
                     with: .video,
-                    data: attachment.data,
-                    options: Self.resourceOptions(
-                        for: attachment.filename, data: attachment.data, fallbackType: .mpeg4Movie
-                    )
+                    fileURL: primaryURL,
+                    options: Self.resourceOptions(for: attachment.filename)
                 )
             } else {
                 request.addResource(
                     with: .photo,
-                    data: attachment.data,
-                    options: Self.resourceOptions(
-                        for: attachment.filename, data: attachment.data, fallbackType: .jpeg
-                    )
+                    fileURL: primaryURL,
+                    options: Self.resourceOptions(for: attachment.filename)
                 )
             }
-            if let video = attachment.pairedVideo {
+            if let pairedVideoURL {
                 request.addResource(
                     with: .pairedVideo,
-                    data: video,
-                    options: Self.resourceOptions(
-                        for: attachment.pairedVideoFilename, data: video, fallbackType: .quickTimeMovie
-                    )
+                    fileURL: pairedVideoURL,
+                    options: Self.resourceOptions(for: attachment.pairedVideoFilename)
                 )
             }
         }
     }
 
-    private static func resourceOptions(
-        for filename: String?,
-        data: Data,
-        fallbackType: UTType
-    ) -> PHAssetResourceCreationOptions {
+    private static func resourceOptions(for filename: String?) -> PHAssetResourceCreationOptions {
         let options = PHAssetResourceCreationOptions()
         options.originalFilename = filename
-        let detectedImageType: String?
-        if let source = CGImageSourceCreateWithData(data as CFData, nil),
-           let type = CGImageSourceGetType(source) {
-            detectedImageType = type as String
-        } else {
-            detectedImageType = nil
-        }
-        options.uniformTypeIdentifier = filename.flatMap {
-            UTType(filenameExtension: URL(fileURLWithPath: $0).pathExtension)?.identifier
-        } ?? detectedImageType ?? fallbackType.identifier
         return options
     }
 
