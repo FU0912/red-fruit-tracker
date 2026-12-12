@@ -111,12 +111,25 @@ struct RelatedScreenshotAttachment: Codable, Equatable, Sendable {
     }
 
     func stage(in directory: URL) throws -> [URL] {
-        guard let filename else { return [] }
+        guard let filename = filename ?? Self.imageFilename(for: data) else { return [] }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let file = try Self.write(data, name: filename, in: directory)
-        guard let pairedVideo, let pairedVideoFilename else { return [file] }
-        let video = try Self.write(pairedVideo, name: pairedVideoFilename, in: directory)
+        guard let pairedVideo else { return [file] }
+        let pairedName = pairedVideoFilename
+            ?? "\(URL(fileURLWithPath: filename).deletingPathExtension().lastPathComponent)-paired.mov"
+        let video = try Self.write(pairedVideo, name: pairedName, in: directory)
         return [file, video]
+    }
+
+    private static func imageFilename(for data: Data) -> String? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let sourceType = CGImageSourceGetType(source),
+              let type = UTType(sourceType as String),
+              type.conforms(to: .image),
+              let extensionName = type.preferredFilenameExtension else {
+            return nil
+        }
+        return "related-image.\(extensionName)"
     }
 
     private static func write(_ data: Data, name: String, in directory: URL) throws -> URL {
@@ -479,7 +492,7 @@ enum RelatedScreenshotImage {
     }
 
     static func canSaveToPhotos(_ attachment: RelatedScreenshotAttachment) -> Bool {
-        if attachment.filename == nil || attachment.pairedVideo != nil || attachment.isVideo { return true }
+        if attachment.pairedVideo != nil || attachment.isVideo { return true }
         guard let source = CGImageSourceCreateWithData(attachment.data as CFData, nil),
               let type = CGImageSourceGetType(source) else { return false }
         return UTType(type as String)?.conforms(to: .image) == true

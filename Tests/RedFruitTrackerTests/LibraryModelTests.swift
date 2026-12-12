@@ -1,5 +1,6 @@
 import XCTest
 import SwiftData
+import UIKit
 @testable import RedFruitTracker
 
 final class LibraryModelTests: XCTestCase {
@@ -60,6 +61,24 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(urls.map(\.lastPathComponent), ["live.heic", "live-paired.mov"])
         XCTAssertEqual(try Data(contentsOf: urls[0]), photo)
         XCTAssertEqual(try Data(contentsOf: urls[1]), video)
+    }
+
+    func testLegacyImageWithoutFilenameCanBeStagedForPhotosWithoutChangingBytes() throws {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2))
+        let originalData = renderer.pngData { context in
+            UIColor.systemRed.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+        }
+        let attachment = RelatedScreenshotAttachment(data: originalData)
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rft-legacy-image-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        XCTAssertTrue(RelatedScreenshotImage.canSaveToPhotos(attachment))
+        let urls = try attachment.stage(in: directory)
+        XCTAssertEqual(urls.count, 1)
+        XCTAssertEqual(urls.first?.pathExtension.lowercased(), "png")
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(urls.first)), originalData)
     }
 
     func testRelatedIPGroupKeepsExistingGroupOrCreatesStableOne() {
