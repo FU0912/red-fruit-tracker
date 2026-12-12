@@ -3,6 +3,32 @@ import SwiftData
 @testable import RedFruitTracker
 
 final class LibraryModelTests: XCTestCase {
+    func testImageAttachmentKeepsOriginalBytesAndCreatesNoReplacementPreview() {
+        let originalData = Data((0..<1_500_000).map { UInt8($0 % 251) })
+        let attachment = RelatedScreenshotImage.attachmentPreservingOriginalImage(
+            data: originalData,
+            filename: "original-screenshot.heic"
+        )
+
+        XCTAssertEqual(attachment.data, originalData)
+        XCTAssertEqual(attachment.filename, "original-screenshot.heic")
+        XCTAssertNil(attachment.previewData)
+    }
+
+    func testRelatedScreenshotArchivePreservesOriginalAndPairedMediaBytes() throws {
+        let photoData = Data((0..<1_500_000).map { UInt8($0 % 251) })
+        let pairedVideoData = Data((0..<1_000_000).map { UInt8(($0 * 7) % 251) })
+        let attachment = RelatedScreenshotAttachment(
+            data: photoData,
+            filename: "original-live-photo.heic",
+            pairedVideo: pairedVideoData,
+            pairedVideoFilename: "original-live-photo-paired.mov"
+        )
+
+        let archivedData = try XCTUnwrap(RelatedScreenshotImage.archivedData(from: [attachment]))
+        XCTAssertEqual(RelatedScreenshotImage.attachments(from: archivedData), [attachment])
+    }
+
     func testRelatedIPGroupKeepsExistingGroupOrCreatesStableOne() {
         XCTAssertEqual(
             RelatedIPGroup.key(existingKey: "  novel-series  ", sourceSeriesID: "series-1"),
@@ -46,13 +72,14 @@ final class LibraryModelTests: XCTestCase {
         let container = try ModelContainer(for: schema, configurations: [configuration])
         let context = container.mainContext
         let date = Date(timeIntervalSince1970: 1_800_000_000)
+        let originalMediaData = Data((0..<1_500_000).map { UInt8($0 % 251) })
 
         let series = SeriesRecord(
             sourceSeriesID: "backup-series",
             title: "备份作品",
             sourceURL: "https://example.com/series",
             coverURL: "https://example.com/poster.jpg",
-            relatedScreenshotData: Data([0, 1, 2, 3, 4]),
+            relatedScreenshotData: originalMediaData,
             intro: "简介",
             tagsText: "穿越,校园",
             officialRating: 8.8,
@@ -118,12 +145,13 @@ final class LibraryModelTests: XCTestCase {
 
         let archive = try LibraryBackupArchive.export(from: context, exportedAt: date)
         XCTAssertEqual(archive.recordCount, 7)
-        XCTAssertEqual(archive.series.first?.relatedScreenshotData, Data([0, 1, 2, 3, 4]))
+        XCTAssertEqual(archive.series.first?.relatedScreenshotData, originalMediaData)
         XCTAssertEqual(try LibraryBackupArchive.decode(archive.encodedData()), archive)
 
         let portableData = try PortableBackupArchive.encodedData(from: archive)
         let portable = try PortableBackupArchive.decode(portableData)
         XCTAssertEqual(portable.archive, archive)
+        XCTAssertEqual(portable.archive.series.first?.relatedScreenshotData, originalMediaData)
     }
 
     @MainActor

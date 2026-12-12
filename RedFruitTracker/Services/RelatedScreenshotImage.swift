@@ -2,10 +2,11 @@ import AVFoundation
 import Foundation
 import Photos
 import ImageIO
-import UIKit
+@preconcurrency import UIKit
 import UniformTypeIdentifiers
 
 struct RelatedScreenshotAttachment: Codable, Equatable, Sendable {
+    /// Exact bytes from the selected source file. Keep derived previews in `previewData`.
     let data: Data
     var filename: String?
     var previewData: Data? = nil
@@ -180,39 +181,6 @@ enum RelatedScreenshotImage {
         return attachmentArchiveMagic + (try PropertyListEncoder().encode(attachments))
     }
 
-    static func normalizedData(from data: Data) async -> Data? {
-        await Task.detached(priority: .userInitiated) {
-            normalize(data)
-        }.value
-    }
-
-    private static func normalize(_ data: Data) -> Data? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(
-                source,
-                0,
-                [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: Int(maxDimension)
-                ] as CFDictionary
-              ) else {
-            return nil
-        }
-
-        let output = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(output, "public.jpeg" as CFString, 1, nil) else {
-            return nil
-        }
-        CGImageDestinationAddImage(
-            destination,
-            image,
-            [kCGImageDestinationLossyCompressionQuality: 0.86] as CFDictionary
-        )
-        guard CGImageDestinationFinalize(destination) else { return nil }
-        return output as Data
-    }
-
     static func image(from data: Data, maximumPixelSize: Int = 1600) -> UIImage? {
         image(from: data, maximumPixelSize: maximumPixelSize, cacheKey: nil)
     }
@@ -223,6 +191,26 @@ enum RelatedScreenshotImage {
             maximumPixelSize: maximumPixelSize,
             cacheKey: attachment.previewIdentity
         )
+    }
+
+    static func fullResolutionImage(from attachment: RelatedScreenshotAttachment) -> UIImage? {
+        let data = attachment.previewData ?? attachment.data
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue else {
+            return image(from: attachment)
+        }
+
+        return image(
+            from: data,
+            maximumPixelSize: max(width, height),
+            cacheKey: "\(attachment.previewIdentity)-full"
+        )
+    }
+
+    static func attachmentPreservingOriginalImage(data: Data, filename: String) -> RelatedScreenshotAttachment {
+        RelatedScreenshotAttachment(data: data, filename: filename)
     }
 
     private static func image(from data: Data, maximumPixelSize: Int, cacheKey: String?) -> UIImage? {
@@ -296,17 +284,13 @@ enum RelatedScreenshotImage {
                     }
                 }
             }
-            if let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) == 1,
-               let normalized = await normalizedData(from: data) {
-                return .init(data: normalized)
-            }
             guard data.count <= RelatedScreenshotAttachment.maximumFileSize else {
                 throw RelatedScreenshotImageError.fileTooLarge
             }
             let extensionName = type.preferredFilenameExtension ?? "image"
             let base = provider.suggestedName ?? "照片"
             let filename = URL(fileURLWithPath: base).pathExtension.isEmpty ? "\(base).\(extensionName)" : base
-            return .init(data: data, filename: filename)
+            return attachmentPreservingOriginalImage(data: data, filename: filename)
         }
         if let type = provider.registeredContentTypes.first(where: { $0.conforms(to: .movie) }) {
             let data: Data = try await withCheckedThrowingContinuation { continuation in
@@ -384,6 +368,7 @@ enum RelatedScreenshotImage {
     }
 
     private static func videoThumbnail(from data: Data) async -> Data? {
+        // This JPEG is a disposable preview. The original video stays in attachment.data.
         await Task.detached(priority: .utility) {
             let file = FileManager.default.temporaryDirectory
                 .appendingPathComponent("rft-video-\(UUID().uuidString).mov")

@@ -1673,6 +1673,7 @@ private struct RelatedScreenshotViewer: View {
     let onDelete: (Int) -> Void
     @State private var fileURLs: [URL] = []
     @State private var stagedAttachment: RelatedScreenshotAttachment?
+    @State private var fullResolutionPreview: UIImage?
     @State private var quickLookURL: URL?
     @State private var notice: String?
     @State private var videoPlayer: AVPlayer?
@@ -1728,7 +1729,16 @@ private struct RelatedScreenshotViewer: View {
             videoPlayer?.pause()
             videoPlayer = nil
             removeStagedFiles()
-            guard let attachment = selectedAttachment, attachment.filename != nil else { return }
+            fullResolutionPreview = nil
+            guard let attachment = selectedAttachment else { return }
+            if !attachment.isVideo {
+                let image = await Task.detached(priority: .userInitiated) {
+                    RelatedScreenshotImage.fullResolutionImage(from: attachment)
+                }.value
+                guard !Task.isCancelled else { return }
+                fullResolutionPreview = image
+            }
+            guard attachment.filename != nil else { return }
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
             do {
                 let urls = try await Task.detached(priority: .userInitiated) {
@@ -1776,9 +1786,12 @@ private struct RelatedScreenshotViewer: View {
                             VideoPlayer(player: videoPlayer)
                                 .accessibilityLabel("播放相关视频")
                         } else if stagedAttachment == attachment, attachment.pairedVideo != nil, fileURLs.count == 2 {
-                            RelatedLivePhotoPreview(fileURLs: fileURLs, placeholder: RelatedScreenshotImage.image(from: attachment))
+                            RelatedLivePhotoPreview(
+                                fileURLs: fileURLs,
+                                placeholder: fullResolutionPreview ?? RelatedScreenshotImage.image(from: attachment)
+                            )
                                 .id(fileURLs)
-                        } else if let image = RelatedScreenshotImage.image(from: attachment) {
+                        } else if let image = fullResolutionPreview ?? RelatedScreenshotImage.image(from: attachment) {
                             Image(uiImage: image)
                                 .resizable()
                                 .scaledToFit()

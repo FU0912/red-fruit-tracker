@@ -499,6 +499,7 @@ private struct LibraryView: View {
     @State private var seriesToDelete: SeriesRecord?
     @State private var deletionErrorMessage: String?
     @State private var visibleQuickScrollAction: LibraryQuickScrollAction?
+    @State private var isLibraryScrollSettled = true
     @State private var libraryScrollController = LibraryScrollController()
 
     private var visibleSeries: [SeriesRecord] {
@@ -568,11 +569,17 @@ private struct LibraryView: View {
                             .background {
                                 LibraryScrollObserver(
                                     controller: libraryScrollController,
+                                    onScrollStarted: {
+                                        isLibraryScrollSettled = false
+                                    },
                                     onFingerMovedDown: {
                                         visibleQuickScrollAction = .top
                                     },
                                     onFingerMovedUp: {
                                         visibleQuickScrollAction = .bottom
+                                    },
+                                    onScrollSettled: {
+                                        isLibraryScrollSettled = true
                                     }
                                 )
                             }
@@ -627,25 +634,15 @@ private struct LibraryView: View {
             .overlay(alignment: .bottomTrailing) {
                 VStack(spacing: 10) {
                     if visibleQuickScrollAction == .bottom, !visibleSeries.isEmpty {
-                        LibraryScrollQuickButton(
-                            symbol: "arrow.down.to.line",
-                            label: "跳转到书架底部",
-                            identifier: "library-scroll-bottom",
-                            controller: libraryScrollController,
-                            action: libraryScrollController.scrollToBottom
-                        )
-                        .frame(width: 48, height: 48)
+                        quickScrollButton("arrow.down.to.line", identifier: "library-scroll-bottom") {
+                            libraryScrollController.scrollToBottom()
+                        }
                         .transition(.scale(scale: 0.8).combined(with: .opacity))
                     }
                     if visibleQuickScrollAction == .top {
-                        LibraryScrollQuickButton(
-                            symbol: "arrow.up.to.line",
-                            label: "返回书架顶部",
-                            identifier: "library-scroll-top",
-                            controller: libraryScrollController,
-                            action: libraryScrollController.scrollToTop
-                        )
-                        .frame(width: 48, height: 48)
+                        quickScrollButton("arrow.up.to.line", identifier: "library-scroll-top") {
+                            libraryScrollController.scrollToTop()
+                        }
                         .transition(.scale(scale: 0.8).combined(with: .opacity))
                     }
                     if !visibleSeries.isEmpty {
@@ -738,6 +735,30 @@ private struct LibraryView: View {
                 requestedSeriesID = nil
             }
         }
+    }
+
+    private func quickScrollButton(
+        _ symbol: String,
+        identifier: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            guard isLibraryScrollSettled, !libraryScrollController.isScrolling else { return }
+            action()
+        } label: {
+            Image(systemName: symbol)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 48, height: 48)
+                .background(.regularMaterial, in: Circle())
+                .overlay { Circle().stroke(Color.accentColor.opacity(0.3), lineWidth: 1) }
+                .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+        }
+        .buttonStyle(.plain)
+        .opacity(isLibraryScrollSettled ? 1 : 0.45)
+        .allowsHitTesting(isLibraryScrollSettled)
+        .accessibilityLabel(identifier == "library-scroll-top" ? "返回书架顶部" : "跳转到书架底部")
+        .accessibilityIdentifier(identifier)
     }
 
     private func delete(_ series: SeriesRecord) {
@@ -957,10 +978,7 @@ private struct LibraryHeader: View {
 private final class LibraryScrollController {
     weak var scrollView: UIScrollView?
 
-    func stopScrolling() {
-        guard let scrollView else { return }
-        scrollView.setContentOffset(scrollView.contentOffset, animated: false)
-    }
+    var isScrolling: Bool { scrollView?.isDragging == true || scrollView?.isDecelerating == true }
 
     func scrollToTop() {
         guard let scrollView else { return }
@@ -985,74 +1003,12 @@ private enum LibraryQuickScrollAction: Equatable {
     case bottom
 }
 
-private struct LibraryScrollQuickButton: UIViewRepresentable {
-    let symbol: String
-    let label: String
-    let identifier: String
-    let controller: LibraryScrollController
-    let action: () -> Void
-
-    func makeUIView(context: Context) -> ButtonView {
-        let view = ButtonView()
-        view.button.addTarget(view, action: #selector(ButtonView.stopDeceleration), for: .touchDown)
-        view.button.addTarget(view, action: #selector(ButtonView.activate), for: .touchUpInside)
-        return view
-    }
-
-    func updateUIView(_ view: ButtonView, context: Context) {
-        view.controller = controller
-        view.action = action
-        view.button.setImage(UIImage(systemName: symbol), for: .normal)
-        view.button.accessibilityLabel = label
-        view.button.accessibilityIdentifier = identifier
-    }
-
-    final class ButtonView: UIView {
-        let button = UIButton(type: .system)
-        var controller: LibraryScrollController?
-        var action: (() -> Void)?
-
-        override init(frame: CGRect) {
-            super.init(frame: frame)
-            button.translatesAutoresizingMaskIntoConstraints = false
-            button.tintColor = .systemBlue
-            button.backgroundColor = UIColor.secondarySystemGroupedBackground.withAlphaComponent(0.96)
-            button.layer.cornerRadius = 24
-            button.layer.borderWidth = 0.5
-            button.layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
-            button.layer.shadowColor = UIColor.black.cgColor
-            button.layer.shadowOpacity = 0.14
-            button.layer.shadowRadius = 8
-            button.layer.shadowOffset = CGSize(width: 0, height: 3)
-            button.setPreferredSymbolConfiguration(
-                UIImage.SymbolConfiguration(textStyle: .title3, scale: .medium),
-                forImageIn: .normal
-            )
-            addSubview(button)
-            NSLayoutConstraint.activate([
-                button.leadingAnchor.constraint(equalTo: leadingAnchor),
-                button.trailingAnchor.constraint(equalTo: trailingAnchor),
-                button.topAnchor.constraint(equalTo: topAnchor),
-                button.bottomAnchor.constraint(equalTo: bottomAnchor)
-            ])
-        }
-
-        required init?(coder: NSCoder) { nil }
-
-        @objc func stopDeceleration() {
-            controller?.stopScrolling()
-        }
-
-        @objc func activate() {
-            action?()
-        }
-    }
-}
-
 private struct LibraryScrollObserver: UIViewRepresentable {
     let controller: LibraryScrollController
+    let onScrollStarted: () -> Void
     let onFingerMovedDown: () -> Void
     let onFingerMovedUp: () -> Void
+    let onScrollSettled: () -> Void
 
     func makeUIView(context: Context) -> ProbeView {
         let view = ProbeView()
@@ -1090,6 +1046,7 @@ private struct LibraryScrollObserver: UIViewRepresentable {
         weak var scrollView: UIScrollView?
         private var lastTranslationY: CGFloat?
         private var lastReportedDirection: FingerDirection?
+        private var isTrackingScroll = false
 
         init(parent: LibraryScrollObserver) {
             self.parent = parent
@@ -1098,6 +1055,7 @@ private struct LibraryScrollObserver: UIViewRepresentable {
 
         func detach() {
             scrollView?.panGestureRecognizer.removeTarget(self, action: #selector(trackScroll(_:)))
+            parent.onScrollSettled()
             controller.scrollView = nil
             scrollView = nil
         }
@@ -1135,6 +1093,8 @@ private struct LibraryScrollObserver: UIViewRepresentable {
             case .began:
                 lastTranslationY = 0
                 lastReportedDirection = nil
+                isTrackingScroll = true
+                parent.onScrollStarted()
             case .changed:
                 let translationY = gesture.translation(in: scrollView).y
                 let previousTranslationY = lastTranslationY ?? translationY
@@ -1151,8 +1111,25 @@ private struct LibraryScrollObserver: UIViewRepresentable {
             case .ended, .cancelled, .failed:
                 lastTranslationY = nil
                 lastReportedDirection = nil
+                guard isTrackingScroll else { break }
+                isTrackingScroll = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                    self?.waitForScrollToSettle()
+                }
             default:
                 break
+            }
+        }
+
+        private func waitForScrollToSettle(attempt: Int = 0) {
+            guard let scrollView else { return }
+            if !scrollView.isDragging && !scrollView.isDecelerating {
+                parent.onScrollSettled()
+                return
+            }
+            guard attempt < 120 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                self?.waitForScrollToSettle(attempt: attempt + 1)
             }
         }
     }
