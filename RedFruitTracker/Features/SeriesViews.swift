@@ -19,7 +19,7 @@ struct SeriesDetailView: View {
     @Query
     private var personalRecords: [PersonalRecord]
 
-    @Query(sort: \SeriesRecord.createdAt, order: .reverse)
+    @Query
     private var allSeries: [SeriesRecord]
 
     @AppStorage private var allowsFileAttachments: Bool
@@ -53,6 +53,24 @@ struct SeriesDetailView: View {
                 personal.sourceSeriesID == sourceSeriesID
             }
         )
+        if let relatedIPKey = series.relatedIPKey?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !relatedIPKey.isEmpty {
+            _allSeries = Query(
+                filter: #Predicate<SeriesRecord> { record in
+                    record.relatedIPKey == relatedIPKey
+                },
+                sort: \SeriesRecord.createdAt,
+                order: .reverse
+            )
+        } else {
+            _allSeries = Query(
+                filter: #Predicate<SeriesRecord> { record in
+                    record.sourceSeriesID == sourceSeriesID
+                },
+                sort: \SeriesRecord.createdAt,
+                order: .reverse
+            )
+        }
     }
 
     private var seasons: [SeasonRecord] {
@@ -1082,6 +1100,8 @@ private struct RelatedScreenshotSection: View {
     @State private var viewerIndex = 0
     @State private var notice: String?
     @State private var isImporting = false
+    @State private var screenshotAttachments: [RelatedScreenshotAttachment] = []
+    @State private var areAttachmentsLoaded = false
 
     var body: some View {
         let attachments = screenshotAttachments
@@ -1132,6 +1152,8 @@ private struct RelatedScreenshotSection: View {
             Text(notice ?? "")
         }
         .task {
+            await loadScreenshotAttachments()
+            guard !Task.isCancelled else { return }
             await backfillVideoPreviews()
         }
     }
@@ -1156,7 +1178,10 @@ private struct RelatedScreenshotSection: View {
 
     @ViewBuilder
     private func content(_ attachments: [RelatedScreenshotAttachment]) -> some View {
-        if !attachments.isEmpty {
+        if !areAttachmentsLoaded {
+            ProgressView()
+                .frame(maxWidth: .infinity, minHeight: 84)
+        } else if !attachments.isEmpty {
             RelatedScreenshotStrip(
                 attachments: attachments,
                 onSelect: { index in
@@ -1185,10 +1210,6 @@ private struct RelatedScreenshotSection: View {
         }
     }
 
-    private var screenshotAttachments: [RelatedScreenshotAttachment] {
-        RelatedScreenshotImage.attachments(from: series.relatedScreenshotData)
-    }
-
     private var noticeBinding: Binding<Bool> {
         Binding(
             get: { notice != nil },
@@ -1197,7 +1218,7 @@ private struct RelatedScreenshotSection: View {
     }
 
     private func chooseSource() {
-        guard !saveGate.isBusy else { return }
+        guard areAttachmentsLoaded, !saveGate.isBusy else { return }
         let attachments = screenshotAttachments
         if remainingFileSlots(in: attachments) <= 0 {
             notice = "每部作品最多添加 \(RelatedScreenshotImage.maximumCount) 个文件，实况照片按照片和配套视频两个文件计算。"
@@ -1284,10 +1305,22 @@ private struct RelatedScreenshotSection: View {
         series.relatedScreenshotData = archive
         do {
             try modelContext.saveAndNotifyCloudBackup()
+            screenshotAttachments = images
+            areAttachmentsLoaded = true
         } catch {
             series.relatedScreenshotData = previousArchive
             throw error
         }
+    }
+
+    private func loadScreenshotAttachments() async {
+        let storedData = series.relatedScreenshotData
+        let attachments = await Task.detached(priority: .userInitiated) {
+            RelatedScreenshotImage.attachments(from: storedData)
+        }.value
+        guard !Task.isCancelled else { return }
+        screenshotAttachments = attachments
+        areAttachmentsLoaded = true
     }
 
     private func backfillVideoPreviews() async {

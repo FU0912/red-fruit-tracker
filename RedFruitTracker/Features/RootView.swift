@@ -498,8 +498,7 @@ private struct LibraryView: View {
     @State private var selectedSeries: SeriesRecord?
     @State private var seriesToDelete: SeriesRecord?
     @State private var deletionErrorMessage: String?
-    @State private var visibleQuickScrollAction: LibraryQuickScrollAction?
-    @State private var isLibraryScrollSettled = true
+    // The quick-scroll controls observe this object, keeping swipe updates out of the full shelf body.
     @State private var libraryScrollController = LibraryScrollController()
 
     private var visibleSeries: [SeriesRecord] {
@@ -522,7 +521,11 @@ private struct LibraryView: View {
     var body: some View {
         let visibleSeries = visibleSeries
         let isSearching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let seasonsBySeries = Dictionary(grouping: seasons, by: \.sourceSeriesID)
+        let verifiedSeasonCounts = seasons.reduce(into: [String: Int]()) { counts, season in
+            if season.isUnverifiedSeason != true {
+                counts[season.sourceSeriesID, default: 0] += 1
+            }
+        }
         let personalBySeries = Dictionary(
             personalRecords.map { ($0.sourceSeriesID, $0) },
             uniquingKeysWith: { first, _ in first }
@@ -567,21 +570,7 @@ private struct LibraryView: View {
                             .listRowBackground(Color.clear)
                             .id("library-top")
                             .background {
-                                LibraryScrollObserver(
-                                    controller: libraryScrollController,
-                                    onScrollStarted: {
-                                        isLibraryScrollSettled = false
-                                    },
-                                    onFingerMovedDown: {
-                                        visibleQuickScrollAction = .top
-                                    },
-                                    onFingerMovedUp: {
-                                        visibleQuickScrollAction = .bottom
-                                    },
-                                    onScrollSettled: {
-                                        isLibraryScrollSettled = true
-                                    }
-                                )
+                                LibraryScrollObserver(controller: libraryScrollController)
                             }
 
                         if let pendingShareURL {
@@ -604,7 +593,7 @@ private struct LibraryView: View {
                         ForEach(visibleSeries) { item in
                             SeriesCard(
                                 series: item,
-                                seasons: seasonsBySeries[item.sourceSeriesID] ?? [],
+                                seasonCount: verifiedSeasonCounts[item.sourceSeriesID] ?? 0,
                                 personal: personalBySeries[item.sourceSeriesID],
                                 accessibilityIdentifier: "series-card-\(item.sourceSeriesID)",
                                 onSelect: { selectedSeries = item }
@@ -633,18 +622,10 @@ private struct LibraryView: View {
             .toolbar(.hidden, for: .navigationBar)
             .overlay(alignment: .bottomTrailing) {
                 VStack(spacing: 10) {
-                    if visibleQuickScrollAction == .bottom, !visibleSeries.isEmpty {
-                        quickScrollButton("arrow.down.to.line", identifier: "library-scroll-bottom") {
-                            libraryScrollController.scrollToBottom()
-                        }
-                        .transition(.scale(scale: 0.8).combined(with: .opacity))
-                    }
-                    if visibleQuickScrollAction == .top {
-                        quickScrollButton("arrow.up.to.line", identifier: "library-scroll-top") {
-                            libraryScrollController.scrollToTop()
-                        }
-                        .transition(.scale(scale: 0.8).combined(with: .opacity))
-                    }
+                    LibraryQuickScrollControls(
+                        controller: libraryScrollController,
+                        hasSeries: !visibleSeries.isEmpty
+                    )
                     if !visibleSeries.isEmpty {
                         Image(systemName: "plus")
                             .font(.title2.weight(.medium))
@@ -723,10 +704,10 @@ private struct LibraryView: View {
                 selectedSeries = nil
             }
             .onChange(of: searchText) { _, _ in
-                visibleQuickScrollAction = nil
+                libraryScrollController.hideQuickScrollAction()
             }
             .onChange(of: searchScope) { _, _ in
-                visibleQuickScrollAction = nil
+                libraryScrollController.hideQuickScrollAction()
             }
             .onChange(of: requestedSeriesID) { _, sourceID in
                 guard let sourceID,
@@ -735,30 +716,6 @@ private struct LibraryView: View {
                 requestedSeriesID = nil
             }
         }
-    }
-
-    private func quickScrollButton(
-        _ symbol: String,
-        identifier: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button {
-            guard isLibraryScrollSettled, !libraryScrollController.isScrolling else { return }
-            action()
-        } label: {
-            Image(systemName: symbol)
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 48, height: 48)
-                .background(.regularMaterial, in: Circle())
-                .overlay { Circle().stroke(Color.accentColor.opacity(0.3), lineWidth: 1) }
-                .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
-        }
-        .buttonStyle(.plain)
-        .opacity(isLibraryScrollSettled ? 1 : 0.45)
-        .allowsHitTesting(isLibraryScrollSettled)
-        .accessibilityLabel(identifier == "library-scroll-top" ? "返回书架顶部" : "跳转到书架底部")
-        .accessibilityIdentifier(identifier)
     }
 
     private func delete(_ series: SeriesRecord) {
@@ -975,10 +932,33 @@ private struct LibraryHeader: View {
     }
 }
 
-private final class LibraryScrollController {
+@MainActor
+private final class LibraryScrollController: ObservableObject {
     weak var scrollView: UIScrollView?
+    @Published private(set) var visibleAction: LibraryQuickScrollAction?
+    @Published private(set) var isScrollSettled = true
 
     var isScrolling: Bool { scrollView?.isDragging == true || scrollView?.isDecelerating == true }
+
+    func scrollStarted() {
+        isScrollSettled = false
+    }
+
+    func fingerMovedDown() {
+        visibleAction = .top
+    }
+
+    func fingerMovedUp() {
+        visibleAction = .bottom
+    }
+
+    func scrollSettled() {
+        isScrollSettled = true
+    }
+
+    func hideQuickScrollAction() {
+        visibleAction = nil
+    }
 
     func scrollToTop() {
         guard let scrollView else { return }
@@ -1003,24 +983,65 @@ private enum LibraryQuickScrollAction: Equatable {
     case bottom
 }
 
+private struct LibraryQuickScrollControls: View {
+    @ObservedObject var controller: LibraryScrollController
+    let hasSeries: Bool
+
+    var body: some View {
+        VStack(spacing: 10) {
+            if controller.visibleAction == .bottom, hasSeries {
+                button("arrow.down.to.line", identifier: "library-scroll-bottom") {
+                    controller.scrollToBottom()
+                }
+                .transition(.scale(scale: 0.8).combined(with: .opacity))
+            }
+            if controller.visibleAction == .top {
+                button("arrow.up.to.line", identifier: "library-scroll-top") {
+                    controller.scrollToTop()
+                }
+                .transition(.scale(scale: 0.8).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.16), value: controller.visibleAction)
+    }
+
+    private func button(
+        _ symbol: String,
+        identifier: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            guard controller.isScrollSettled, !controller.isScrolling else { return }
+            action()
+        } label: {
+            Image(systemName: symbol)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 48, height: 48)
+                .background(.regularMaterial, in: Circle())
+                .overlay { Circle().stroke(Color.accentColor.opacity(0.3), lineWidth: 1) }
+                .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+        }
+        .buttonStyle(.plain)
+        .disabled(!controller.isScrollSettled)
+        .opacity(controller.isScrollSettled ? 1 : 0.45)
+        .accessibilityLabel(identifier == "library-scroll-top" ? "返回书架顶部" : "跳转到书架底部")
+        .accessibilityIdentifier(identifier)
+    }
+}
+
 private struct LibraryScrollObserver: UIViewRepresentable {
     let controller: LibraryScrollController
-    let onScrollStarted: () -> Void
-    let onFingerMovedDown: () -> Void
-    let onFingerMovedUp: () -> Void
-    let onScrollSettled: () -> Void
 
     func makeUIView(context: Context) -> ProbeView {
         let view = ProbeView()
         view.isUserInteractionEnabled = false
-        context.coordinator.parent = self
         context.coordinator.controller = controller
         context.coordinator.attach(from: view, attempt: 0)
         return view
     }
 
     func updateUIView(_ view: ProbeView, context: Context) {
-        context.coordinator.parent = self
         context.coordinator.controller = controller
         if context.coordinator.scrollView == nil {
             context.coordinator.attach(from: view, attempt: 0)
@@ -1041,7 +1062,6 @@ private struct LibraryScrollObserver: UIViewRepresentable {
             case down
         }
 
-        var parent: LibraryScrollObserver
         var controller: LibraryScrollController
         weak var scrollView: UIScrollView?
         private var lastTranslationY: CGFloat?
@@ -1049,13 +1069,12 @@ private struct LibraryScrollObserver: UIViewRepresentable {
         private var isTrackingScroll = false
 
         init(parent: LibraryScrollObserver) {
-            self.parent = parent
             self.controller = parent.controller
         }
 
         func detach() {
             scrollView?.panGestureRecognizer.removeTarget(self, action: #selector(trackScroll(_:)))
-            parent.onScrollSettled()
+            controller.scrollSettled()
             controller.scrollView = nil
             scrollView = nil
         }
@@ -1094,7 +1113,7 @@ private struct LibraryScrollObserver: UIViewRepresentable {
                 lastTranslationY = 0
                 lastReportedDirection = nil
                 isTrackingScroll = true
-                parent.onScrollStarted()
+                controller.scrollStarted()
             case .changed:
                 let translationY = gesture.translation(in: scrollView).y
                 let previousTranslationY = lastTranslationY ?? translationY
@@ -1103,10 +1122,10 @@ private struct LibraryScrollObserver: UIViewRepresentable {
                 guard abs(translationDelta) >= 4 else { return }
                 if translationDelta < 0, lastReportedDirection != .up {
                     lastReportedDirection = .up
-                    parent.onFingerMovedUp()
+                    controller.fingerMovedUp()
                 } else if translationDelta > 0, lastReportedDirection != .down {
                     lastReportedDirection = .down
-                    parent.onFingerMovedDown()
+                    controller.fingerMovedDown()
                 }
             case .ended, .cancelled, .failed:
                 lastTranslationY = nil
@@ -1124,7 +1143,7 @@ private struct LibraryScrollObserver: UIViewRepresentable {
         private func waitForScrollToSettle(attempt: Int = 0) {
             guard let scrollView else { return }
             if !scrollView.isDragging && !scrollView.isDecelerating {
-                parent.onScrollSettled()
+                controller.scrollSettled()
                 return
             }
             guard attempt < 120 else { return }
@@ -1220,7 +1239,7 @@ private struct ShareImportBanner: View {
 
 private struct SeriesCard: View {
     let series: SeriesRecord
-    let seasons: [SeasonRecord]
+    let seasonCount: Int
     let personal: PersonalRecord?
     let accessibilityIdentifier: String
     let onSelect: () -> Void
@@ -1275,7 +1294,7 @@ private struct SeriesCard: View {
                             WorkMetric(
                                 id: "series-card-season-count",
                                 label: "季数",
-                                value: "\(seasons.filter { $0.isUnverifiedSeason != true }.count)季",
+                                value: "\(seasonCount)季",
                                 tint: .teal,
                                 symbol: "square.stack.3d.up.fill"
                             )
@@ -1497,7 +1516,13 @@ struct TagFlowLayout: Layout {
 }
 
 private final class CoverImageLoader: ObservableObject {
-    private static let cache = NSCache<NSString, UIImage>()
+    private static let maximumDisplayPixelSize = 768
+    private static let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 96
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
 
     @Published private(set) var image: UIImage?
     @Published private(set) var isLoading = false
@@ -1549,7 +1574,7 @@ private final class CoverImageLoader: ObservableObject {
                 guard let self, self.loadedURL == normalizedURLString else { return }
                 self.diskReadTask = nil
                 if let cachedImage {
-                    Self.cache.setObject(cachedImage, forKey: normalizedURLString as NSString)
+                    Self.cacheImage(cachedImage, for: normalizedURLString)
                     self.image = cachedImage
                     self.isLoading = false
                 } else {
@@ -1584,7 +1609,7 @@ private final class CoverImageLoader: ObservableObject {
                 return
             }
 
-            Self.cache.setObject(image, forKey: cacheKey as NSString)
+            Self.cacheImage(image, for: cacheKey)
             CoverDiskCache.save(data, for: cacheKey)
             DispatchQueue.main.async {
                 guard let self, self.loadedURL == cacheKey else { return }
@@ -1600,14 +1625,26 @@ private final class CoverImageLoader: ObservableObject {
     }
 
     private static func decodeImage(_ data: Data) -> UIImage? {
-        if let image = UIImage(data: data) {
-            return image
-        }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-            return nil
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else {
+            return UIImage(data: data)
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maximumDisplayPixelSize,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return UIImage(data: data)
         }
         return UIImage(cgImage: image)
+    }
+
+    private static func cacheImage(_ image: UIImage, for key: String) {
+        let cost = image.cgImage.map { $0.bytesPerRow * $0.height }
+            ?? Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+        cache.setObject(image, forKey: key as NSString, cost: max(cost, 1))
     }
 
     deinit {
@@ -2569,6 +2606,11 @@ private struct FilteredSeriesView: View {
 
     var body: some View {
         let visibleSeries = filteredSeries
+        let verifiedSeasonCounts = seasons.reduce(into: [String: Int]()) { counts, season in
+            if season.isUnverifiedSeason != true {
+                counts[season.sourceSeriesID, default: 0] += 1
+            }
+        }
         return Group {
             if visibleSeries.isEmpty {
                 ContentUnavailableView(
@@ -2580,7 +2622,7 @@ private struct FilteredSeriesView: View {
                 List(visibleSeries) { item in
                     SeriesCard(
                         series: item,
-                        seasons: seasons.filter { $0.sourceSeriesID == item.sourceSeriesID },
+                        seasonCount: verifiedSeasonCounts[item.sourceSeriesID] ?? 0,
                         personal: personalRecords.first { $0.sourceSeriesID == item.sourceSeriesID },
                         accessibilityIdentifier: "filtered-series-\(item.sourceSeriesID)",
                         onSelect: { selectedSeries = item }

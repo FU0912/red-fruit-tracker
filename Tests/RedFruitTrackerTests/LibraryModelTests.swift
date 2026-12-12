@@ -30,6 +30,19 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(RelatedScreenshotImage.attachments(from: archivedData), [attachment])
     }
 
+    func testRelatedScreenshotAspectRatioUsesImageDimensionsWithoutChangingSourceBytes() {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 4))
+        let originalData = renderer.pngData { context in
+            UIColor.systemBlue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 8, height: 4))
+        }
+        let attachment = RelatedScreenshotAttachment(data: originalData, filename: "wide.png")
+
+        XCTAssertEqual(attachment.displayAspectRatio, 2, accuracy: 0.01)
+        XCTAssertEqual(attachment.displayAspectRatio, 2, accuracy: 0.01)
+        XCTAssertEqual(attachment.data, originalData)
+    }
+
     func testPhotoSaveUsesOriginalFileResourcesForAllMediaKinds() {
         XCTAssertTrue(RelatedScreenshotImage.canSaveToPhotos(
             RelatedScreenshotAttachment(data: Data([1, 2, 3]), filename: "clip.mp4")
@@ -1286,6 +1299,46 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(seasons.first(where: { $0.seasonNumber == 3 })?.episodeCount, 152)
         XCTAssertEqual(seasons.first(where: { $0.seasonNumber == 3 })?.episodes.count, 3)
         XCTAssertEqual(seasons.first(where: { $0.seasonNumber == 2 })?.episodeCount, 128)
+    }
+
+    func testOfficialDetailSeasonListKeepsSameTitleSeasonsWithoutGroupMetadata() throws {
+        let projectRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let fixtureURL = projectRoot
+            .appendingPathComponent("Tests")
+            .appendingPathComponent("RedFruitTrackerTests")
+            .appendingPathComponent("Fixtures")
+            .appendingPathComponent("hongguoduanju-series-detail.html")
+        let html = try String(contentsOf: fixtureURL, encoding: .utf8)
+        let seasons = HTMLMetadata.officialDetailSeasons(
+            in: html,
+            baseURL: URL(string: "https://hongguoduanju.com/detail?series_id=7685224734895655960")!
+        )
+
+        XCTAssertEqual(seasons.map(\.seasonNumber), [2, 3])
+        XCTAssertEqual(seasons.map(\.episodeCount), [128, 152])
+        XCTAssertTrue(seasons.allSatisfy(\.isOfficialSeason))
+        XCTAssertEqual(
+            seasons.compactMap(\.sourceURL).compactMap(URL.init(string:)).compactMap(HTMLMetadata.officialSeriesID(in:)),
+            ["7685224734895655900", "7685224734895655960"]
+        )
+    }
+
+    func testOfficialDetailSeasonListKeepsListedSeasonWithUnknownEpisodeCount() {
+        let html = #"""
+        <script>_ROUTER_DATA={"loaderData":{"detail_page":{"videoList":[{"series_id":"12345678901234567891","series_name":"测试作品第一季","episode_cnt":12},{"series_id":"12345678901234567892","series_name":"测试作品第二季"}],"seriesDetail":{"series_id":"12345678901234567891","series_name":"测试作品第一季","episode_cnt":12}}}};</script>
+        """#
+        let seasons = HTMLMetadata.officialDetailSeasons(
+            in: html,
+            baseURL: URL(string: "https://hongguoduanju.com/detail?series_id=12345678901234567891")!
+        )
+
+        XCTAssertEqual(seasons.map(\.seasonNumber), [1, 2])
+        XCTAssertEqual(seasons.map(\.episodeCount), [12, 0])
+        XCTAssertTrue(seasons.last?.isEpisodeCountEstimated == true)
+        XCTAssertTrue(seasons.allSatisfy(\.isOfficialSeason))
     }
 
     func testStructuredHeatAndRatingOutrankGenericOpenGraphValues() {

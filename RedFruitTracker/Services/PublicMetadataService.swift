@@ -395,20 +395,31 @@ actor PublicMetadataService {
         var groupID: String?
         if let current = HTMLMetadata.officialSeasonPage(in: metadataHTML, baseURL: detailBaseURL),
            HTMLMetadata.officialSeriesID(in: detailBaseURL).map({ $0 == current.seriesID }) ?? true {
+            let pageSeasons = HTMLMetadata.officialDetailSeasons(in: metadataHTML, baseURL: detailBaseURL)
             if let currentGroupID = current.groupID {
                 groupID = currentGroupID
                 let discovered = try await discoverSeasons(
-                    current: current, groupID: currentGroupID, knownLinks: knownSeasonLinks, refresh: refresh
+                    current: current,
+                    groupID: currentGroupID,
+                    knownLinks: knownSeasonLinks,
+                    pageSeasons: pageSeasons,
+                    refresh: refresh
                 )
                 groupedTitle = discovered.baseTitle
                 seasons = discovered.seasons
                 seasonIssues += discovered.issues
                 rejectedSeasonIDs = discovered.rejectedIDs
             } else if !HTMLMetadata.hasAmbiguousSeasonSuffix(current.title) {
-                seasons = [current.season]
-                seasonIssues.append("官网没有返回同剧分组信息，只记录当前作品已核实的季集资料。")
-                if current.season.episodeCount <= 0 || current.season.isEpisodeCountEstimated {
-                    seasonIssues.append("当前季的官网集数未核实，保留本地已有集数。")
+                seasons = pageSeasons.isEmpty ? [current.season] : pageSeasons
+                seasonIssues.append("官网没有返回分组 ID，按详情页同标题列表读取季集资料。")
+                let seasonsWithoutVerifiedCounts = seasons.filter {
+                    $0.episodeCount <= 0 || $0.isEpisodeCountEstimated
+                }
+                if !seasonsWithoutVerifiedCounts.isEmpty {
+                    let seasonNumbers = seasonsWithoutVerifiedCounts
+                        .map { "第\($0.seasonNumber)季" }
+                        .joined(separator: "、")
+                    seasonIssues.append("\(seasonNumbers)的官网集数未核实，保留本地已有集数。")
                 }
             } else {
                 seasonIssues.append("官网详情缺少分组和明确季号，暂未添加季数。")
@@ -482,6 +493,7 @@ actor PublicMetadataService {
         current: OfficialSeasonPage,
         groupID: String,
         knownLinks: [Int: String],
+        pageSeasons: [PublicSeasonMetadata],
         refresh: Bool
     ) async throws -> (seasons: [PublicSeasonMetadata], baseTitle: String?, issues: [String], rejectedIDs: Set<String>) {
         let baseTitle = HTMLMetadata.seasonSearchTitle(current.title)
@@ -491,6 +503,16 @@ actor PublicMetadataService {
             if let url = URL(string: link), let id = HTMLMetadata.officialSeriesID(in: url), id != current.seriesID {
                 candidates[id] = number
             }
+        }
+        let pageCandidates = Dictionary(pageSeasons.compactMap { season -> (String, Int)? in
+            guard let sourceURL = season.sourceURL,
+                  let url = URL(string: sourceURL),
+                  let id = HTMLMetadata.officialSeriesID(in: url),
+                  id != current.seriesID else { return nil }
+            return (id, season.seasonNumber)
+        }, uniquingKeysWith: { first, _ in first })
+        for (id, number) in pageCandidates {
+            candidates[id] = number
         }
 
         if let baseTitle {
@@ -539,6 +561,9 @@ actor PublicMetadataService {
             } catch {
                 try Task.checkCancellation()
                 issues.append(MetadataRefreshError(step: "查找同剧各季（第 1 页）", error: error).localizedDescription)
+            }
+            for (id, number) in pageCandidates {
+                candidates[id] = number
             }
             let currentNumber = current.explicitNumber
                 ?? HTMLMetadata.numberOfSeason(title: current.title, baseTitle: baseTitle) ?? 1
@@ -2149,6 +2174,22 @@ enum HTMLMetadata {
             .sorted { $0.seasonNumber < $1.seasonNumber }
     }
 
+    static func officialDetailSeasons(in html: String, baseURL: URL) -> [PublicSeasonMetadata] {
+        guard let current = officialSeasonPage(in: html, baseURL: baseURL) else { return [] }
+        let related = relatedSeasons(in: html, baseURL: baseURL).filter { season in
+            guard let sourceURL = season.sourceURL,
+                  let url = URL(string: sourceURL) else { return false }
+            return officialSeriesID(in: url) != nil
+        }
+        return PublicSeasonMetadataMerger.merge(primary: [current.season], supplement: related)
+            .map { season in
+                var verifiedSeason = season
+                verifiedSeason.isOfficialSeason = true
+                return verifiedSeason
+            }
+            .sorted { $0.seasonNumber < $1.seasonNumber }
+    }
+
     private static func currentSeriesSeason(in html: String, baseURL: URL, allowUnknownCount: Bool = false) -> PublicSeasonMetadata? {
         guard let detail = currentSeriesDetail(in: html),
               let name = value(for: "series_name", in: detail).flatMap({ scalarText($0) })
@@ -2219,10 +2260,10 @@ enum HTMLMetadata {
             ?? nestedVideoData?["video_list"] as? [[String: Any]]
             ?? []
 
-        let currentBase = seasonBaseName(currentName)
+        guard let currentBase = TitleNormalizer.seriesKey(seasonBaseName(currentName)) else { return [] }
         return videoList.compactMap { item in
             guard let name = firstScalarText(for: ["series_name", "title", "name"], in: item),
-                  seasonBaseName(name) == currentBase,
+                  TitleNormalizer.seriesKey(seasonBaseName(name)) == currentBase,
                   let seasonNumber = firstSeasonNumber(in: name),
                   let seriesID = firstScalarText(for: ["series_id", "book_id", "id"], in: item) else {
                 return nil
@@ -2236,8 +2277,6 @@ enum HTMLMetadata {
             let episodes = vidValues.enumerated().map { index, sourceVid in
                 PublicEpisodeMetadata(sourceVid: sourceVid, episodeNumber: index + 1, title: nil, webURL: nil)
             }
-            guard episodeCount > 0 || !episodes.isEmpty else { return nil }
-
             var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: true)
             components?.queryItems = [URLQueryItem(name: "series_id", value: seriesID)]
             return PublicSeasonMetadata(

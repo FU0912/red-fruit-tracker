@@ -76,15 +76,7 @@ struct RelatedScreenshotAttachment: Codable, Equatable, Sendable {
     }
 
     var displayAspectRatio: CGFloat {
-        guard !isVideo, let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? CGFloat,
-              let height = properties[kCGImagePropertyPixelHeight] as? CGFloat,
-              width > 0, height > 0 else {
-            return isVideo ? 16.0 / 9.0 : 0.72
-        }
-        let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
-        return (4...8).contains(orientation) ? height / width : width / height
+        RelatedScreenshotImage.displayAspectRatio(for: self)
     }
 
     static func readFile(at url: URL) throws -> Self {
@@ -164,6 +156,11 @@ enum RelatedScreenshotImageError: LocalizedError {
 
 enum RelatedScreenshotImage {
     private static let maxDimension: CGFloat = 1600
+    private static let aspectRatioCache: NSCache<NSString, NSNumber> = {
+        let cache = NSCache<NSString, NSNumber>()
+        cache.countLimit = 256
+        return cache
+    }()
     private static let thumbnailCache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 64
@@ -173,6 +170,28 @@ enum RelatedScreenshotImage {
     static let maximumCount = 100
     private static let archiveMagic = Data("RFT_SCREENSHOTS_V1\n".utf8)
     private static let attachmentArchiveMagic = Data("RFT_SCREENSHOTS_V2\n".utf8)
+
+    static func displayAspectRatio(for attachment: RelatedScreenshotAttachment) -> CGFloat {
+        if attachment.isVideo { return 16.0 / 9.0 }
+        let key = attachment.previewIdentity as NSString
+        if let cachedRatio = aspectRatioCache.object(forKey: key) {
+            return CGFloat(cachedRatio.doubleValue)
+        }
+
+        let ratio: CGFloat
+        if let source = CGImageSourceCreateWithData(attachment.data as CFData, nil),
+           let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let width = properties[kCGImagePropertyPixelWidth] as? CGFloat,
+           let height = properties[kCGImagePropertyPixelHeight] as? CGFloat,
+           width > 0, height > 0 {
+            let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
+            ratio = (4...8).contains(orientation) ? height / width : width / height
+        } else {
+            ratio = 0.72
+        }
+        aspectRatioCache.setObject(NSNumber(value: Double(ratio)), forKey: key)
+        return ratio
+    }
 
     static func attachments(from storedData: Data?) -> [RelatedScreenshotAttachment] {
         guard let storedData, !storedData.isEmpty else { return [] }
