@@ -409,9 +409,9 @@ actor PublicMetadataService {
                 seasons = discovered.seasons
                 seasonIssues += discovered.issues
                 rejectedSeasonIDs = discovered.rejectedIDs
-            } else if !HTMLMetadata.hasAmbiguousSeasonSuffix(current.title) {
+            } else if !HTMLMetadata.hasAmbiguousSeasonSuffix(current.title) || pageSeasons.count > 1 {
                 seasons = pageSeasons.isEmpty ? [current.season] : pageSeasons
-                seasonIssues.append("官网没有返回分组 ID，按详情页同标题列表读取季集资料。")
+                seasonIssues.append("官网没有返回分组 ID，季列表依据当前详情页的同标题作品清单读取。")
                 let seasonsWithoutVerifiedCounts = seasons.filter {
                     $0.episodeCount <= 0 || $0.isEpisodeCountEstimated
                 }
