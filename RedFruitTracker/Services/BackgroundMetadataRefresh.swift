@@ -72,6 +72,7 @@ final class BackgroundMetadataRefresh {
     }
 
     static func register(container: ModelContainer) {
+        AppointmentMetadataRefreshService.register(container: container)
         BGTaskScheduler.shared.register(forTaskWithIdentifier: taskIdentifier, using: .main) { task in
             Task { @MainActor in
                 guard let task = task as? BGProcessingTask else {
@@ -82,6 +83,10 @@ final class BackgroundMetadataRefresh {
             }
         }
         shared.scheduleNextRun()
+    }
+
+    func reschedule() {
+        AppointmentMetadataRefreshService.reschedule()
     }
 
     nonisolated static func nextRun(after now: Date, calendar: Calendar) -> Date {

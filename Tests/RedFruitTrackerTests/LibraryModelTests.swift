@@ -603,6 +603,28 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertTrue(try SeriesRecordLookup.existing(matching: secondIdentity, in: context) === legacyRecord)
     }
 
+    @MainActor
+    func testSeriesRecordLookupFindsLegacySeasonSuffixedDisplayTitle() throws {
+        let schema = Schema([SeriesRecord.self])
+        let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+        let container = try ModelContainer(for: schema, configurations: [configuration])
+        let context = container.mainContext
+        let incomingURL = URL(string: "https://example.com/series/season-two")!
+        let identity = SeriesImportIdentity(
+            title: "星禾少女第二季",
+            fallbackURL: incomingURL,
+            sourceGroupID: "official-group-123"
+        )
+        let legacyRecord = SeriesRecord(
+            sourceSeriesID: "legacy-season-one",
+            title: "星禾少女第一季"
+        )
+        context.insert(legacyRecord)
+        try context.save()
+
+        XCTAssertTrue(try SeriesRecordLookup.existing(matching: identity, in: context) === legacyRecord)
+    }
+
     func testThreeManjuSharePagesKeepTheirOwnSeasonMetadata() {
         let pages = [
             ("天幕直播：古人每周来我家", 148, "41878916", "脑洞,穿越,系统,都市", "GXf3C13NXeQ"),
@@ -910,6 +932,36 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(calendar.component(.day, from: sameDayRun), 21)
         XCTAssertEqual(calendar.component(.hour, from: nextDayRun), 4)
         XCTAssertEqual(calendar.component(.day, from: nextDayRun), 22)
+    }
+
+    func testAppointmentRefreshRunsAfterExpiryAndThrottlesRepeatedForegroundChecks() {
+        let appointmentDate = Date(timeIntervalSince1970: 1_800_000_000)
+        let now = appointmentDate.addingTimeInterval(60 * 60)
+
+        XCTAssertTrue(AppointmentRefreshGate.shouldRefresh(
+            appointmentDate: appointmentDate,
+            lastAttemptedAppointmentDate: nil,
+            lastAttemptAt: nil,
+            now: now
+        ))
+        XCTAssertFalse(AppointmentRefreshGate.shouldRefresh(
+            appointmentDate: now.addingTimeInterval(60),
+            lastAttemptedAppointmentDate: nil,
+            lastAttemptAt: nil,
+            now: now
+        ))
+        XCTAssertFalse(AppointmentRefreshGate.shouldRefresh(
+            appointmentDate: appointmentDate,
+            lastAttemptedAppointmentDate: appointmentDate,
+            lastAttemptAt: now.addingTimeInterval(-23 * 60 * 60),
+            now: now
+        ))
+        XCTAssertTrue(AppointmentRefreshGate.shouldRefresh(
+            appointmentDate: appointmentDate,
+            lastAttemptedAppointmentDate: appointmentDate,
+            lastAttemptAt: now.addingTimeInterval(-25 * 60 * 60),
+            now: now
+        ))
     }
 
     func testTagStatisticsIncludesTwoHundredShelfWorksWithoutEpisodeProgress() {
@@ -1339,6 +1391,91 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(seasons.map(\.episodeCount), [12, 0])
         XCTAssertTrue(seasons.last?.isEpisodeCountEstimated == true)
         XCTAssertTrue(seasons.allSatisfy(\.isOfficialSeason))
+    }
+
+    @MainActor
+    func testRelatedDramaPayloadExposesCrossTitleSeasonCandidatesForGroupVerification() async throws {
+        let firstID = "7685679311990295614"
+        let secondID = "7697838550804352025"
+        let otherID = "12345678901234567893"
+        let group = "7687578945746652184"
+        let firstTitle = "相亲失败！我把精神小妹捧成天后"
+        let secondTitle = "难掩喜欢！唱响闪耀星途第二季"
+        func detail(id: String, title: String, episodes: Int, group: String, related: [(String, String)]) -> String {
+            let rows = related.map { #"{"series_id":"\#($0.0)","series_name":"\#($0.1)"}"# }.joined(separator: ",")
+            let args = #"["detail_page","recommendations",{"videoList":[],"relatedDramas":[\#(rows)]}]"#
+                .replacingOccurrences(of: "\"", with: "&quot;")
+            return #"""
+            <script>_ROUTER_DATA={"loaderData":{"detail_page":{"seriesDetail":{"series_id":"\#(id)","series_name":"\#(title)","episode_cnt":\#(episodes),"season_info":{"series_group_id":"\#(group)"}}}}};</script>
+            <script async data-fn-name="r" data-script-src="modern-run-router-data-fn" data-fn-args='\#(args)'></script>
+            """#
+        }
+        func share(_ id: String) -> String {
+            #"<script>_ROUTER_DATA={"loaderData":{"video-detail-share_page":{"pageData":{},"rpcRequestParams":{"series_id":"\#(id)"}}}};</script>"#
+        }
+        let firstURL = try XCTUnwrap(URL(string: "https://novelquickapp.com/s/PsrSLkzhJjI/"))
+        let secondURL = try XCTUnwrap(URL(string: "https://novelquickapp.com/s/jtP8mwfTQQM/"))
+        let pages = [
+            firstURL: share(firstID), secondURL: share(secondID),
+            HTMLMetadata.officialDetailURL(seriesID: firstID): detail(
+                id: firstID, title: firstTitle, episodes: 127, group: group,
+                related: [(secondID, secondTitle), (otherID, secondTitle)]
+            ),
+            HTMLMetadata.officialDetailURL(seriesID: secondID): detail(
+                id: secondID, title: secondTitle, episodes: 112, group: group,
+                related: [(firstID, firstTitle)]
+            ),
+            HTMLMetadata.officialDetailURL(seriesID: otherID): detail(
+                id: otherID, title: secondTitle, episodes: 80, group: "9999999999999999999", related: []
+            )
+        ]
+        let service = PublicMetadataService { url in
+            if url.path == "/api/search/result" { throw PublicMetadataError.httpStatus(444) }
+            guard let html = pages[url] else { throw PublicMetadataError.noMetadata }
+            return html
+        }
+        let schema = Schema([SeriesRecord.self, SeasonRecord.self, EpisodeRecord.self, PersonalRecord.self,
+                             OfficialSnapshot.self, UpdateNotificationRecord.self])
+        let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)])
+        let context = container.mainContext
+        let existing = SeriesRecord(sourceSeriesID: "legacy-first", title: firstTitle, sourceURL: firstURL.absoluteString)
+        let personal = PersonalRecord(sourceSeriesID: existing.sourceSeriesID)
+        personal.myRating = 8.5
+        personal.review = "已有评价"
+        personal.nextSeasonDate = Date(timeIntervalSinceNow: -3600)
+        context.insert(personal)
+        context.insert(existing)
+        context.insert(SeasonRecord(sourceSeriesID: existing.sourceSeriesID, seasonNumber: 1, episodeCount: 127))
+        try context.save()
+        for link in [firstURL, secondURL] {
+            let metadata = try await service.fetch(from: link, refresh: link == secondURL)
+            XCTAssertEqual(metadata.sourceGroupID, group)
+            XCTAssertEqual(metadata.title, firstTitle)
+            XCTAssertEqual(metadata.seasons.map(\.seasonNumber), [1, 2])
+            XCTAssertEqual(metadata.seasons.map(\.episodeCount), [127, 112])
+            XCTAssertEqual(metadata.confirmedSeasonNumbersByID, [firstID: 1, secondID: 2])
+            let identity = SeriesImportIdentity(title: metadata.title, fallbackURL: link, sourceGroupID: metadata.sourceGroupID)
+            XCTAssertTrue(try SeriesRecordLookup.existing(
+                matching: identity, in: context, knownSeasonIDs: Set(metadata.confirmedSeasonNumbersByID.keys)
+            ) === existing)
+        }
+        let incomplete = PublicMetadataService { url in
+            if url.path == "/api/search/result" { throw PublicMetadataError.httpStatus(444) }
+            if url == HTMLMetadata.officialDetailURL(seriesID: secondID) { throw PublicMetadataError.noMetadata }
+            guard let html = pages[url] else { throw PublicMetadataError.noMetadata }
+            return html.replacingOccurrences(of: #""episode_cnt":127"#, with: #""episode_cnt":127,"is_finished":true"#)
+        }
+        _ = try await MetadataRefreshService.refresh(existing, in: context, service: incomplete)
+        XCTAssertNotNil(personal.nextSeasonDate)
+        _ = try await MetadataRefreshService.refresh(existing, in: context, service: service)
+        let stored = try context.fetch(FetchDescriptor<SeasonRecord>(sortBy: [SortDescriptor(\.seasonNumber)]))
+        XCTAssertEqual(stored.map(\.seasonNumber), [1, 2])
+        XCTAssertEqual(stored.map(\.episodeCount), [127, 112])
+        XCTAssertEqual(Set(stored.map(\.sourceSeriesID)), [existing.sourceSeriesID])
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<SeriesRecord>()), 1)
+        XCTAssertNil(personal.nextSeasonDate)
+        XCTAssertEqual(personal.myRating, 8.5)
+        XCTAssertEqual(personal.review, "已有评价")
     }
 
     func testStructuredHeatAndRatingOutrankGenericOpenGraphValues() {

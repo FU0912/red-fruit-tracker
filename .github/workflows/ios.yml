@@ -124,6 +124,10 @@ jobs:
               -parallel-testing-enabled NO \
               "-only-testing:RedFruitTrackerTests/LibraryModelTests/testOfficialDetailSeasonListKeepsSameTitleSeasonsWithoutGroupMetadata" \
               "-only-testing:RedFruitTrackerTests/LibraryModelTests/testOfficialDetailSeasonListKeepsListedSeasonWithUnknownEpisodeCount" \
+              "-only-testing:RedFruitTrackerTests/LibraryModelTests/testRelatedDramaPayloadExposesCrossTitleSeasonCandidatesForGroupVerification" \
+              "-only-testing:RedFruitTrackerTests/LibraryModelTests/testSeriesRecordLookupFindsLegacySeasonSuffixedDisplayTitle" \
+              "-only-testing:RedFruitTrackerTests/LibraryModelTests/testAppointmentRefreshRunsAfterExpiryAndThrottlesRepeatedForegroundChecks" \
+              "-only-testing:RedFruitTrackerTests/LibraryModelTests/testRelatedScreenshotArchivePreservesOriginalAndPairedMediaBytes" \
               "-only-testing:RedFruitTrackerTests/LibraryModelTests/testSeasonListedOnCurrentDetailPageSurvivesMissingGroupIDOnItsDetailPage" \
               "-only-testing:RedFruitTrackerTests/LibraryModelTests/testSeasonParserReadsSnakeCaseSeasonListAndEpisodeIndexes" \
               | tee xcodebuild-test.log || test_status=$?

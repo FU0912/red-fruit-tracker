@@ -20,7 +20,7 @@ struct SeriesImportIdentity: Equatable {
 
         self.baseTitle = baseTitle
         self.key = key
-        self.sourceID = sourceContentID ?? "redfruit-title:\(key)"
+        self.sourceID = sourceContentID ?? sourceGroupID.map { "redfruit-group:\($0)" } ?? "redfruit-title:\(key)"
         self.groupKey = sourceGroupID
         self.inferredSeasonNumber = isCreatorPost ? nil : TitleNormalizer.seasonNumber(normalizedTitle)
     }
@@ -33,6 +33,12 @@ enum SeriesImportMatcher {
         }
         if let groupKey = identity.groupKey, record.relatedIPKey == groupKey {
             return true
+        }
+        if let groupKey = identity.groupKey {
+            if record.sourceSeriesID.hasPrefix("redfruit-group:") { return false }
+            if let storedGroup = record.relatedIPKey, !storedGroup.hasPrefix("related-ip:"), storedGroup != groupKey {
+                return false
+            }
         }
         if record.sourceSeriesID.hasPrefix("redfruit-post:") || identity.sourceID.hasPrefix("redfruit-post:") {
             return false
@@ -75,7 +81,9 @@ enum SeriesRecordLookup {
                 return season.sourceSeriesID
             })
             if !matchedSeriesIDs.isEmpty {
-                let records = try context.fetch(FetchDescriptor<SeriesRecord>())
+                let records = try context.fetch(FetchDescriptor<SeriesRecord>(sortBy: [
+                    SortDescriptor(\SeriesRecord.createdAt), SortDescriptor(\SeriesRecord.sourceSeriesID)
+                ]))
                 if let record = records.first(where: { matchedSeriesIDs.contains($0.sourceSeriesID) }) {
                     return record
                 }
@@ -86,7 +94,13 @@ enum SeriesRecordLookup {
         let titleDescriptor = FetchDescriptor<SeriesRecord>(
             predicate: #Predicate<SeriesRecord> { $0.title == title }
         )
-        return try context.fetch(titleDescriptor).first {
+        if let exactTitleMatch = try context.fetch(titleDescriptor).first(where: {
+            SeriesImportMatcher.matches($0, identity: identity)
+        }) {
+            return exactTitleMatch
+        }
+
+        return try context.fetch(FetchDescriptor<SeriesRecord>()).first {
             SeriesImportMatcher.matches($0, identity: identity)
         }
     }

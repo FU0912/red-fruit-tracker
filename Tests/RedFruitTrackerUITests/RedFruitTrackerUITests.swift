@@ -1,5 +1,4 @@
 import XCTest
-import UIKit
 
 final class RedFruitTrackerUITests: XCTestCase {
     func testUnsignedBuildStaysOpenWithoutCloudKitEntitlement() {
@@ -37,7 +36,7 @@ final class RedFruitTrackerUITests: XCTestCase {
         let emptyAdd = app.buttons["empty-add-series-button"].firstMatch
         XCTAssertTrue(emptyAdd.exists)
 
-        emptyAdd.press(forDuration: 0.7)
+        emptyAdd.tap()
         XCTAssertTrue(app.navigationBars["添加作品"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.textFields["红果分享链接"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.textFields["作品名称"].exists)
@@ -120,7 +119,7 @@ final class RedFruitTrackerUITests: XCTestCase {
         XCTAssertTrue(tabBar.waitForExistence(timeout: 5))
         XCTAssertLessThanOrEqual(floatingAdd.frame.maxY, tabBar.frame.minY + 4)
 
-        floatingAdd.press(forDuration: 0.7)
+        floatingAdd.tap()
         XCTAssertTrue(app.navigationBars["添加作品"].waitForExistence(timeout: 5))
         app.navigationBars["添加作品"].buttons["取消"].tap()
         XCTAssertTrue(cardButton.waitForExistence(timeout: 5))
@@ -276,7 +275,7 @@ final class RedFruitTrackerUITests: XCTestCase {
         XCTAssertTrue(app.buttons["update-notification-edit"].exists)
     }
 
-    func testLongPressAddImportsRedFruitClipboardLink() {
+    func testManualAddAndSystemPasteUseSeparateButtons() {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing", "--ui-testing-fixture"]
         app.launch()
@@ -284,29 +283,12 @@ final class RedFruitTrackerUITests: XCTestCase {
         let addButton = app.buttons["add-series-button"]
         XCTAssertTrue(addButton.waitForExistence(timeout: 5))
 
-        addButton.press(forDuration: 0.7)
+        addButton.tap()
         XCTAssertTrue(app.navigationBars["添加作品"].waitForExistence(timeout: 5))
         app.buttons["取消"].tap()
         XCTAssertFalse(app.navigationBars["添加作品"].waitForExistence(timeout: 1))
 
-        let sharedLink = "https://hongguoduanju.com/detail?series_id=123456"
-        UIPasteboard.general.string = "分享给你一部漫剧：\(sharedLink)"
-        addButton.tap()
-
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let pasteAlert = springboard.alerts.firstMatch
-        if pasteAlert.waitForExistence(timeout: 3) {
-            let allowPaste = pasteAlert.buttons.matching(
-                NSPredicate(format: "label IN %@", ["Allow Paste", "Allow", "Paste", "允许粘贴"])
-            ).firstMatch
-            if allowPaste.exists {
-                allowPaste.tap()
-            }
-        }
-
-        let linkField = app.textFields["add-series-source-url"]
-        XCTAssertTrue(linkField.waitForExistence(timeout: 5))
-        XCTAssertEqual(linkField.value as? String, sharedLink)
+        XCTAssertTrue(app.buttons["library-paste-share"].waitForExistence(timeout: 5))
     }
 
     func testStatisticsShowsWatchedWorkTagDistribution() {

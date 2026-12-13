@@ -11,7 +11,9 @@ enum MetadataRefreshOutcome {
 enum MetadataRefreshService {
     private static var activeSeriesIDs = Set<String>()
 
-    static func refresh(_ series: SeriesRecord, in context: ModelContext) async throws -> MetadataRefreshOutcome {
+    static func refresh(
+        _ series: SeriesRecord, in context: ModelContext, service: PublicMetadataService = .shared
+    ) async throws -> MetadataRefreshOutcome {
         let sourceID = series.sourceSeriesID
         guard activeSeriesIDs.insert(sourceID).inserted else { return .alreadyRunning }
         defer { activeSeriesIDs.remove(sourceID) }
@@ -33,7 +35,7 @@ enum MetadataRefreshService {
         } catch {
             throw MetadataRefreshError(step: "读取本地季集", error: error)
         }
-        let metadata = try await PublicMetadataService.shared.fetch(from: url, refresh: true, knownSeasonLinks: knownLinks)
+        let metadata = try await service.fetch(from: url, refresh: true, knownSeasonLinks: knownLinks)
         do {
             return try await apply(metadata, to: series, in: context)
         } catch is CancellationError {
@@ -100,29 +102,40 @@ enum MetadataRefreshService {
         if let heatScore = metadata.officialHeatScore { series.officialHeatScore = heatScore }
         if let heatText = metadata.officialHeatText, !heatText.isEmpty { series.officialHeatText = heatText }
         if let onlineDate = metadata.onlineDate { series.onlineDate = onlineDate }
-        if let sourceGroupID = metadata.sourceGroupID { series.relatedIPKey = sourceGroupID }
-        if let completionStatus = metadata.completionStatus {
+        if series.relatedIPKey == nil, let sourceGroupID = metadata.sourceGroupID { series.relatedIPKey = sourceGroupID }
+        let personal = try context.fetch(FetchDescriptor<PersonalRecord>(
+            predicate: #Predicate<PersonalRecord> { $0.sourceSeriesID == sourceID }
+        )).first
+        let appointmentDate = personal?.nextSeasonDate
+        let hasAppointment = appointmentDate != nil || personal?.nextSeasonDateUnknown == true
+        let lastKnownSeason = seasons.filter {
+            $0.isUnverifiedSeason != true && $0.isManualSeason != true && $0.episodeCount > 0
+        }
+            .map(\.seasonNumber).max() ?? 0
+        let foundNewSeason = metadata.seasons.contains {
+            $0.isOfficialSeason && $0.seasonNumber > max(1, lastKnownSeason)
+                && ((!$0.isEpisodeCountEstimated && $0.episodeCount > 0) || !$0.episodes.isEmpty)
+        }
+        let fulfilledAppointment = hasAppointment && foundNewSeason
+        let canApplyCompletion = !hasAppointment || fulfilledAppointment
+        let isNowComplete = canApplyCompletion && metadata.completionStatus == SeriesCompletionStatus.completed.rawValue
+        if canApplyCompletion, let completionStatus = metadata.completionStatus {
             series.completionStatus = completionStatus
-            if completionStatus == SeriesCompletionStatus.completed.rawValue {
-                series.isSerializing = false
-                let personalDescriptor = FetchDescriptor<PersonalRecord>(
-                    predicate: #Predicate<PersonalRecord> { $0.sourceSeriesID == sourceID }
-                )
-                if let personal = try context.fetch(personalDescriptor).first {
-                    personal.followsUpdates = false
-                    personal.followedAt = nil
-                    personal.nextSeasonDate = nil
-                    personal.nextSeasonDateUnknown = false
-                    personal.updatedAt = .now
-                }
-                let notificationDescriptor = FetchDescriptor<UpdateNotificationRecord>(
-                    predicate: #Predicate<UpdateNotificationRecord> { $0.sourceSeriesID == sourceID }
-                )
-                for notification in try context.fetch(notificationDescriptor) {
-                    context.delete(notification)
-                }
-                UpdateNotificationService.cancelAppointment(seriesID: sourceID)
-            }
+        }
+        if isNowComplete {
+            series.isSerializing = false
+            personal?.followsUpdates = false
+            personal?.followedAt = nil
+            personal?.updatedAt = .now
+        }
+        if fulfilledAppointment || isNowComplete {
+            personal?.nextSeasonDate = nil
+            personal?.nextSeasonDateUnknown = false
+            personal?.updatedAt = .now
+            let notifications = try context.fetch(FetchDescriptor<UpdateNotificationRecord>(
+                predicate: #Predicate<UpdateNotificationRecord> { $0.sourceSeriesID == sourceID }
+            ))
+            for notification in notifications { context.delete(notification) }
         }
         series.updatedAt = .now
 
@@ -188,6 +201,10 @@ enum MetadataRefreshService {
             try context.saveAndNotifyCloudBackup()
         } catch {
             throw MetadataRefreshError(step: "保存公开资料与季集", error: error)
+        }
+        if fulfilledAppointment || isNowComplete {
+            UpdateNotificationService.cancelAppointment(seriesID: sourceID)
+            AppointmentMetadataRefreshService.reschedule()
         }
         return .updated(issues: metadata.seasonRefreshIssues)
     }

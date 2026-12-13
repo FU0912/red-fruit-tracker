@@ -716,7 +716,6 @@ struct SeriesDetailView: View {
                             dateUnknown: nextSeasonDateUnknownBinding(for: personalRecord)
                         )
                         .accessibilityIdentifier("next-season-date-picker")
-                        .disabled(completionStatus == .completed)
                     }
                     .font(.body)
                     .foregroundStyle(.white)
@@ -800,32 +799,9 @@ struct SeriesDetailView: View {
     }
 
     private func ensurePersonalRecord() {
-        let record = personalRecord ?? PersonalRecord(sourceSeriesID: series.sourceSeriesID)
-        let wasInserted = personalRecord == nil
-        if wasInserted { modelContext.insert(record) }
-
-        guard completionStatus == .completed else {
-            if wasInserted { savePersonalChanges() }
-            return
-        }
-
-        let shouldClear = record.followsUpdates
-            || record.nextSeasonDate != nil
-            || record.nextSeasonDateUnknown == true
-            || series.isSerializing
-        guard shouldClear else {
-            if wasInserted { savePersonalChanges() }
-            return
-        }
-
-        record.followsUpdates = false
-        record.followedAt = nil
-        record.nextSeasonDate = nil
-        record.nextSeasonDateUnknown = false
-        record.updatedAt = .now
-        series.isSerializing = false
-        series.updatedAt = .now
-        updateAppointmentNotification(for: record, date: nil)
+        guard personalRecord == nil else { return }
+        modelContext.insert(PersonalRecord(sourceSeriesID: series.sourceSeriesID))
+        savePersonalChanges()
     }
 
     private func shelfStateBinding(for personal: PersonalRecord) -> Binding<String> {
@@ -917,6 +893,7 @@ struct SeriesDetailView: View {
                 if let existing { modelContext.delete(existing) }
                 UpdateNotificationService.cancelAppointment(seriesID: sourceID)
                 try? modelContext.saveAndNotifyCloudBackup()
+                BackgroundMetadataRefresh.shared.reschedule()
                 return
             }
             let notification = existing ?? UpdateNotificationRecord(
@@ -932,6 +909,7 @@ struct SeriesDetailView: View {
             notification.isRead = false
             UpdateNotificationService.cancelAppointment(seriesID: sourceID)
             try? modelContext.saveAndNotifyCloudBackup()
+            BackgroundMetadataRefresh.shared.reschedule()
             return
         }
 
@@ -950,6 +928,7 @@ struct SeriesDetailView: View {
         notification.isDateUnknown = false
         notification.isRead = false
         try? modelContext.saveAndNotifyCloudBackup()
+        BackgroundMetadataRefresh.shared.reschedule()
         Task {
             await UpdateNotificationService.scheduleAppointment(
                 seriesID: sourceID,
@@ -970,10 +949,7 @@ struct SeriesDetailView: View {
                 if value == SeriesCompletionStatus.completed.rawValue, let personalRecord {
                     personalRecord.followsUpdates = false
                     personalRecord.followedAt = nil
-                    personalRecord.nextSeasonDate = nil
-                    personalRecord.nextSeasonDateUnknown = false
                     personalRecord.updatedAt = .now
-                    updateAppointmentNotification(for: personalRecord, date: nil)
                 }
                 series.updatedAt = .now
                 savePersonalChanges()
@@ -2203,17 +2179,8 @@ private struct EditSeriesView: View {
                             if let personal = (try? modelContext.fetch(personalDescriptor))?.first {
                                 personal.followsUpdates = false
                                 personal.followedAt = nil
-                                personal.nextSeasonDate = nil
-                                personal.nextSeasonDateUnknown = false
                                 personal.updatedAt = .now
                             }
-                            let notificationDescriptor = FetchDescriptor<UpdateNotificationRecord>(
-                                predicate: #Predicate<UpdateNotificationRecord> { $0.sourceSeriesID == sourceID }
-                            )
-                            if let notification = (try? modelContext.fetch(notificationDescriptor))?.first {
-                                modelContext.delete(notification)
-                            }
-                            UpdateNotificationService.cancelAppointment(seriesID: sourceID)
                         }
                         try? modelContext.saveAndNotifyCloudBackup()
                         dismiss()

@@ -80,7 +80,7 @@ struct RootView: View {
                 requestedSeriesID: $requestedSeriesOpenID,
                 pendingShareURL: pendingShareURL,
                 onAdd: { isShowingAdd = true },
-                onImportFromClipboard: importClipboardShare,
+                onPasteShare: importPastedShare,
                 onExportBackup: exportBackup,
                 onImportBackup: { isImportingBackup = true }
             )
@@ -124,7 +124,10 @@ struct RootView: View {
                 .accessibilityIdentifier("backup-success-toast")
             }
         }
-        .sheet(isPresented: $isShowingAdd, onDismiss: refreshPendingShare) {
+        .sheet(isPresented: $isShowingAdd, onDismiss: {
+            refreshPendingShare()
+            startPendingShortcutImport()
+        }) {
             AddSeriesView(initialURL: pendingShareURL, autoSaveInitialURL: presentedShareURL != nil) {
                 if let pendingShareURL {
                     ShareInbox.remove(pendingShareURL)
@@ -134,8 +137,12 @@ struct RootView: View {
         }
         .task {
             refreshPendingShare()
+            startPendingShortcutImport()
             schedulePendingShareRetry()
             BackgroundMetadataRefresh.shared.resumeIfPending(in: modelContext)
+            Task { @MainActor in
+                await AppointmentMetadataRefreshService.refreshDueAppointments(in: modelContext)
+            }
             await reuseBackupAuthorization()
             await AutomaticFileBackupService.runIfDue(context: modelContext)
             presentAutomaticBackupFailureIfNeeded()
@@ -143,8 +150,13 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
                 refreshPendingShare()
+                startPendingShortcutImport()
                 schedulePendingShareRetry()
                 BackgroundMetadataRefresh.shared.resumeIfPending(in: modelContext)
+                BackgroundMetadataRefresh.shared.reschedule()
+                Task { @MainActor in
+                    await AppointmentMetadataRefreshService.refreshDueAppointments(in: modelContext)
+                }
                 AutomaticFileBackupService.scheduleNextRun()
                 Task { @MainActor in
                     await AutomaticFileBackupService.runIfDue(context: modelContext)
@@ -158,6 +170,9 @@ struct RootView: View {
             }
             refreshPendingShare()
             schedulePendingShareRetry()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ShortcutImportQueue.didChange)) { _ in
+            startPendingShortcutImport()
         }
         .onReceive(NotificationCenter.default.publisher(for: .searchLibraryTag)) { notification in
             guard let tag = notification.object as? String else { return }
@@ -288,21 +303,25 @@ struct RootView: View {
     }
 
     @MainActor
-    private func importClipboardShare() {
-        let pasteboard = UIPasteboard.general
-        let clipboardText = [
-            pasteboard.string,
-            pasteboard.strings?.joined(separator: "\n"),
-            pasteboard.url?.absoluteString
-        ]
-        .compactMap { $0 }
-        .joined(separator: "\n")
-
-        guard let url = ClipboardShareDetector.redFruitURL(in: clipboardText) else {
+    private func importPastedShare(_ strings: [String]) {
+        guard let url = strings.lazy.compactMap(ClipboardShareDetector.redFruitURL(in:)).first else {
             clipboardFeedback = "剪贴板中没有可识别的红果作品链接。"
             return
         }
+        startClipboardImport(url)
+    }
 
+    @MainActor
+    private func startPendingShortcutImport() {
+        guard scenePhase == .active, !isShowingAdd, clipboardImportURL == nil,
+              let url = ShortcutImportQueue.first() else { return }
+        selectedTab = 0
+        startClipboardImport(url)
+    }
+
+    @MainActor
+    private func startClipboardImport(_ url: URL) {
+        guard clipboardImportURL == nil else { return }
         clipboardImportStatus = "正在读取分享链接…"
         clipboardImportProgress = 0.08
         clipboardImportIsComplete = false
@@ -369,10 +388,12 @@ struct RootView: View {
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(1200))
             guard clipboardImportURL == url else { return }
+            if ShortcutImportQueue.first() == url { ShortcutImportQueue.remove(url) }
             withAnimation(.easeOut(duration: 0.2)) {
                 clipboardImportURL = nil
                 clipboardImportIsComplete = false
             }
+            startPendingShortcutImport()
         }
     }
 
@@ -411,6 +432,7 @@ struct RootView: View {
                         modelContext.rollback()
                         throw error
                     }
+                    BackgroundMetadataRefresh.shared.reschedule()
                     RecentSeriesWidgetSnapshot.refresh(context: modelContext)
                     fileBackupFeedback = "已合并恢复备份。原有记录保持不变，备份中缺少的作品及其季集、评分、评价、截图和提醒已补回。"
                 } catch {
@@ -425,7 +447,7 @@ struct RootView: View {
         pendingShareURL = nextURL
         guard let nextURL,
               presentedShareURL != nextURL,
-              !isShowingAdd else {
+              !isShowingAdd, clipboardImportURL == nil else {
             if nextURL == nil {
                 presentedShareURL = nil
             }
@@ -487,7 +509,7 @@ private struct LibraryView: View {
 
     let pendingShareURL: URL?
     let onAdd: () -> Void
-    let onImportFromClipboard: () -> Void
+    let onPasteShare: ([String]) -> Void
     let onExportBackup: () -> Void
     let onImportBackup: () -> Void
 
@@ -548,7 +570,7 @@ private struct LibraryView: View {
                         )
                         LibraryEmptyState(
                             isSearching: isSearching,
-                            onClipboardImport: onImportFromClipboard,
+                            onPasteShare: onPasteShare,
                             onCustomAdd: onAdd
                         )
                     }
@@ -583,7 +605,7 @@ private struct LibraryView: View {
                         if visibleSeries.isEmpty {
                             LibraryEmptyState(
                                 isSearching: isSearching,
-                                onClipboardImport: onImportFromClipboard,
+                                onPasteShare: onPasteShare,
                                 onCustomAdd: onAdd
                             )
                             .listRowSeparator(.hidden)
@@ -627,7 +649,11 @@ private struct LibraryView: View {
                         hasSeries: !visibleSeries.isEmpty
                     )
                     if !visibleSeries.isEmpty {
-                        Image(systemName: "plus")
+                        PasteButton(payloadType: String.self, onPaste: onPasteShare)
+                            .labelStyle(.iconOnly)
+                            .accessibilityIdentifier("library-paste-share")
+                        Button(action: onAdd) {
+                            Image(systemName: "plus")
                             .font(.title2.weight(.medium))
                             .foregroundStyle(Color.accentColor)
                             .frame(width: 54, height: 54)
@@ -639,23 +665,9 @@ private struct LibraryView: View {
                             .clipShape(Circle())
                             .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
                             .contentShape(Circle())
-                            .gesture(
-                                LongPressGesture(minimumDuration: 0.35, maximumDistance: 20)
-                                    .exclusively(before: TapGesture())
-                                    .onEnded { gesture in
-                                        switch gesture {
-                                        case .first(true):
-                                            onAdd()
-                                        case .second:
-                                            onImportFromClipboard()
-                                        default:
-                                            break
-                                        }
-                                    }
-                            )
-                            .accessibilityElement()
+                        }
+                            .buttonStyle(.plain)
                             .accessibilityLabel("添加作品")
-                            .accessibilityAddTraits(.isButton)
                             .accessibilityIdentifier("add-series-button")
                     }
                 }
@@ -1157,7 +1169,7 @@ private struct LibraryScrollObserver: UIViewRepresentable {
 
 private struct LibraryEmptyState: View {
     let isSearching: Bool
-    let onClipboardImport: () -> Void
+    let onPasteShare: ([String]) -> Void
     let onCustomAdd: () -> Void
 
     var body: some View {
@@ -1175,32 +1187,11 @@ private struct LibraryEmptyState: View {
                 .multilineTextAlignment(.center)
 
             if !isSearching {
-                Label("检测剪贴板", systemImage: "doc.on.clipboard")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 18)
-                    .frame(minHeight: 44)
-                    .background(Color.accentColor, in: Capsule())
-                    .contentShape(Capsule())
-                    .gesture(
-                        LongPressGesture(minimumDuration: 0.35, maximumDistance: 20)
-                            .exclusively(before: TapGesture())
-                            .onEnded { gesture in
-                                switch gesture {
-                                case .first(true):
-                                    onCustomAdd()
-                                case .second:
-                                    onClipboardImport()
-                                default:
-                                    break
-                                }
-                            }
-                    )
-                    .accessibilityElement()
-                    .accessibilityLabel("检测剪贴板")
-                    .accessibilityAddTraits(.isButton)
+                PasteButton(payloadType: String.self, onPaste: onPasteShare)
+                    .accessibilityIdentifier("library-paste-share")
+                    .padding(.top, 4)
+                Button("手动添加", action: onCustomAdd)
                     .accessibilityIdentifier("empty-add-series-button")
-                .padding(.top, 4)
             }
         }
         .frame(maxWidth: 320)
@@ -2924,6 +2915,10 @@ struct AddSeriesView: View {
                         .textInputAutocapitalization(.never)
                         .keyboardType(.URL)
                         .accessibilityIdentifier("add-series-source-url")
+                    PasteButton(payloadType: String.self) { strings in
+                        guard let text = strings.first(where: { URLExtractor.firstURL(in: $0) != nil }) else { return }
+                        sourceURLText = text
+                    }
 
                     Button(action: fetchMetadata) {
                         HStack {
@@ -3054,7 +3049,6 @@ struct AddSeriesView: View {
                         identifier: "add-next-season-date-picker",
                         dateUnknown: $nextSeasonDateUnknown
                     )
-                    .disabled(completionStatus == SeriesCompletionStatus.completed.rawValue)
 
                     Toggle("手动添加季", isOn: $includeFirstSeason)
                         .accessibilityIdentifier("manual-season-toggle")
@@ -3072,8 +3066,6 @@ struct AddSeriesView: View {
                 guard status == SeriesCompletionStatus.completed.rawValue else { return }
                 followsUpdates = false
                 isSerializing = false
-                nextSeasonDate = nil
-                nextSeasonDateUnknown = false
                 includeFirstSeason = false
             }
             .navigationBarTitleDisplayMode(.inline)
@@ -3084,6 +3076,7 @@ struct AddSeriesView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存", action: save)
                         .fontWeight(.semibold)
+                        .disabled(isFetching)
                 }
             }
             .alert(duplicateNotice == nil ? "无法保存" : "作品已添加", isPresented: Binding(
@@ -3143,6 +3136,8 @@ struct AddSeriesView: View {
         errorMessage = nil
         lastFetchedURL = normalizedURL
         detectedSourceContentID = nil
+        detectedSourceGroupID = nil
+        detectedSeasons = []
 
         Task {
             do {
@@ -3221,10 +3216,12 @@ struct AddSeriesView: View {
                         }
                         return
                     }
-                    if compactAutoImport {
-                        onCompactAutoImportProgress("公开资料读取不完整，正在保存已读取内容…", 0.72)
+                    if autoSaveInitialURL {
+                        if compactAutoImport {
+                            onCompactAutoImportFinished("导入失败：\(error.localizedDescription)")
+                        }
+                        return
                     }
-                    autoSaveIfNeeded()
                 }
             }
         }
@@ -3264,6 +3261,7 @@ struct AddSeriesView: View {
     }
 
     private func save() {
+        guard !isFetching else { return }
         guard let sourceURL = URLExtractor.firstURL(in: sourceURLText) else {
             errorMessage = "请先粘贴有效的红果分享链接。"
             return
@@ -3287,7 +3285,7 @@ struct AddSeriesView: View {
                 in: modelContext,
                 knownSeasonIDs: knownSeasonIDs
             ) {
-                if let groupKey = identity.groupKey { record.relatedIPKey = groupKey }
+                if record.relatedIPKey == nil, let groupKey = identity.groupKey { record.relatedIPKey = groupKey }
                 if let relatedToSeriesID {
                     guard record.sourceSeriesID != relatedToSeriesID else {
                         errorMessage = "请选择另一部作品进行关联。"
@@ -3305,7 +3303,7 @@ struct AddSeriesView: View {
                     fallbackURL: cleanURL
                 )
                 let duplicateSourceID = record.sourceSeriesID
-                if let nextSeasonDate, completionStatus != SeriesCompletionStatus.completed.rawValue {
+                if let nextSeasonDate {
                     let personal = try modelContext.fetch(FetchDescriptor<PersonalRecord>(
                         predicate: #Predicate<PersonalRecord> { $0.sourceSeriesID == duplicateSourceID }
                     )).first ?? PersonalRecord(sourceSeriesID: record.sourceSeriesID)
@@ -3313,7 +3311,7 @@ struct AddSeriesView: View {
                     personal.nextSeasonDate = nextSeasonDate
                     personal.nextSeasonDateUnknown = false
                     personal.updatedAt = .now
-                } else if nextSeasonDateUnknown && completionStatus != SeriesCompletionStatus.completed.rawValue {
+                } else if nextSeasonDateUnknown {
                     let personal = try modelContext.fetch(FetchDescriptor<PersonalRecord>(
                         predicate: #Predicate<PersonalRecord> { $0.sourceSeriesID == duplicateSourceID }
                     )).first ?? PersonalRecord(sourceSeriesID: record.sourceSeriesID)
@@ -3326,10 +3324,11 @@ struct AddSeriesView: View {
                     seriesID: record.sourceSeriesID,
                     title: record.title,
                     date: nextSeasonDate,
-                    isDateUnknown: nextSeasonDateUnknown && completionStatus != SeriesCompletionStatus.completed.rawValue
+                    isDateUnknown: nextSeasonDateUnknown
                 )
                 record.createdAt = .now
                 try modelContext.saveAndNotifyCloudBackup()
+                BackgroundMetadataRefresh.shared.reschedule()
                 RecentSeriesWidgetSnapshot.refresh(context: modelContext)
                 onSaved()
                 if compactAutoImport {
@@ -3395,8 +3394,8 @@ struct AddSeriesView: View {
                 personal.viewingStatusChangedAt = shelfState == ShelfState.unstarted.rawValue ? nil : .now
                 personal.followsUpdates = canScheduleNextSeason && followsUpdates
                 personal.followedAt = personal.followsUpdates ? .now : nil
-                personal.nextSeasonDate = canScheduleNextSeason ? nextSeasonDate : nil
-                personal.nextSeasonDateUnknown = canScheduleNextSeason && nextSeasonDateUnknown
+                personal.nextSeasonDate = nextSeasonDate
+                personal.nextSeasonDateUnknown = nextSeasonDateUnknown
                 if let personalRating { personal.myRating = RatingScale.normalized(personalRating) }
                 if !myReview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     personal.review = myReview.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3408,22 +3407,14 @@ struct AddSeriesView: View {
                 personal.viewingStatusChangedAt = shelfState == ShelfState.unstarted.rawValue ? nil : .now
                 personal.followsUpdates = canScheduleNextSeason && followsUpdates
                 personal.followedAt = personal.followsUpdates ? .now : nil
-                personal.nextSeasonDate = canScheduleNextSeason ? nextSeasonDate : nil
-                personal.nextSeasonDateUnknown = canScheduleNextSeason && nextSeasonDateUnknown
+                personal.nextSeasonDate = nextSeasonDate
+                personal.nextSeasonDateUnknown = nextSeasonDateUnknown
                 personal.myRating = personalRating.map(RatingScale.normalized)
                 personal.review = myReview.trimmingCharacters(in: .whitespacesAndNewlines)
                 modelContext.insert(personal)
             }
 
-            if !canScheduleNextSeason {
-                let notificationDescriptor = FetchDescriptor<UpdateNotificationRecord>(
-                    predicate: #Predicate<UpdateNotificationRecord> { $0.sourceSeriesID == sourceID }
-                )
-                if let existingNotification = try modelContext.fetch(notificationDescriptor).first {
-                    modelContext.delete(existingNotification)
-                }
-                UpdateNotificationService.cancelAppointment(seriesID: sourceID)
-            } else if let nextSeasonDate {
+            if let nextSeasonDate {
                 let notificationDescriptor = FetchDescriptor<UpdateNotificationRecord>(
                     predicate: #Predicate<UpdateNotificationRecord> { $0.sourceSeriesID == sourceID }
                 )
@@ -3448,7 +3439,7 @@ struct AddSeriesView: View {
                         date: nextSeasonDate
                     )
                 }
-            } else if canScheduleNextSeason && nextSeasonDateUnknown {
+            } else if nextSeasonDateUnknown {
                 let notificationDescriptor = FetchDescriptor<UpdateNotificationRecord>(
                     predicate: #Predicate<UpdateNotificationRecord> { $0.sourceSeriesID == sourceID }
                 )
@@ -3505,6 +3496,7 @@ struct AddSeriesView: View {
             }
 
             try modelContext.saveAndNotifyCloudBackup()
+            BackgroundMetadataRefresh.shared.reschedule()
             RecentSeriesWidgetSnapshot.refresh(context: modelContext)
             onSaved()
             if compactAutoImport {
