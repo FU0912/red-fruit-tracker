@@ -23,13 +23,23 @@ on:
         required: false
         default: false
         type: boolean
+      season_metadata_only:
+        description: Run focused season metadata regression tests
+        required: false
+        default: false
+        type: boolean
+      publish_release:
+        description: Publish the unsigned IPA as a GitHub prerelease
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
 
 jobs:
   simulator:
-    runs-on: macos-15-intel
+    runs-on: macos-15-arm64
 
     steps:
       - name: Check out source
@@ -42,16 +52,29 @@ jobs:
           echo "DEVELOPER_DIR=$xcode_path/Contents/Developer" >> "$GITHUB_ENV"
           DEVELOPER_DIR="$xcode_path/Contents/Developer" xcodebuild -version
 
+      - name: Cache XcodeGen
+        uses: actions/cache@v4
+        with:
+          path: /opt/homebrew/Cellar/xcodegen/2.49.0
+          key: xcodegen-2.49.0-macos-15-arm64
+
       - name: Install XcodeGen
         run: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
+          cached_xcodegen="/opt/homebrew/Cellar/xcodegen/2.49.0/bin/xcodegen"
+          if [ -x "$cached_xcodegen" ]; then
+            cached_xcodegen_bin="$(dirname "$cached_xcodegen")"
+            export PATH="$cached_xcodegen_bin:$PATH"
+            echo "$cached_xcodegen_bin" >> "$GITHUB_PATH"
+          elif ! command -v xcodegen >/dev/null 2>&1; then
             brew install xcodegen
           fi
+          xcodegen --version
 
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
 
       - name: Build for iOS Simulator
+        id: simulator_build
         if: ${{ inputs.package_only != true }}
         run: |
           set -o pipefail
@@ -90,6 +113,19 @@ jobs:
               -parallel-testing-enabled NO \
               "-only-testing:RedFruitTrackerUITests/RedFruitTrackerUITests/testTagRankingOpensFromTitleAndChart" \
               | tee xcodebuild-test.log || test_status=$?
+          elif [ "${{ inputs.season_metadata_only }}" = "true" ]; then
+            xcodebuild test \
+              -project RedFruitTracker.xcodeproj \
+              -scheme RedFruitTracker \
+              -destination "platform=iOS Simulator,id=$device_id" \
+              -resultBundlePath TestResults.xcresult \
+              CODE_SIGNING_ALLOWED=NO \
+              -parallel-testing-enabled NO \
+              "-only-testing:RedFruitTrackerTests/LibraryModelTests/testOfficialDetailSeasonListKeepsSameTitleSeasonsWithoutGroupMetadata" \
+              "-only-testing:RedFruitTrackerTests/LibraryModelTests/testOfficialDetailSeasonListKeepsListedSeasonWithUnknownEpisodeCount" \
+              "-only-testing:RedFruitTrackerTests/LibraryModelTests/testSeasonListedOnCurrentDetailPageSurvivesMissingGroupIDOnItsDetailPage" \
+              "-only-testing:RedFruitTrackerTests/LibraryModelTests/testSeasonParserReadsSnakeCaseSeasonListAndEpisodeIndexes" \
+              | tee xcodebuild-test.log || test_status=$?
           elif [ "${{ inputs.startup_compat_only }}" = "true" ]; then
             xcodebuild test \
               -project RedFruitTracker.xcodeproj \
@@ -123,7 +159,7 @@ jobs:
           fi
 
       - name: Build unsigned device archive
-        if: success()
+        if: ${{ always() && (inputs.package_only == true || steps.simulator_build.outcome == 'success') }}
         run: |
           set -o pipefail
           xcodebuild archive \
@@ -175,7 +211,7 @@ jobs:
           fi
 
       - name: Publish unsigned IPA prerelease
-        if: success() && github.event_name == 'workflow_dispatch'
+        if: success() && github.event_name == 'workflow_dispatch' && inputs.publish_release == true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
