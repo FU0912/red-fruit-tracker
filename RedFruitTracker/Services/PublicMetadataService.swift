@@ -254,6 +254,27 @@ enum PublicSeasonMetadataMerger {
     }
 }
 
+enum OfficialSeasonGroupVerification {
+    static func accepts(
+        expectedGroupID: String,
+        candidateGroupID: String?,
+        listedSeasonNumber: Int?,
+        candidateSeasonNumber: Int,
+        expectedBaseTitle: String?,
+        candidateBaseTitle: String?
+    ) -> Bool {
+        if let candidateGroupID {
+            return candidateGroupID == expectedGroupID
+        }
+        if let listedSeasonNumber {
+            return listedSeasonNumber == candidateSeasonNumber
+        }
+        guard let expectedBaseKey = TitleNormalizer.seriesKey(expectedBaseTitle),
+              let candidateBaseKey = TitleNormalizer.seriesKey(candidateBaseTitle) else { return false }
+        return candidateBaseKey == expectedBaseKey
+    }
+}
+
 struct PublicEpisodeMetadata: Sendable {
     var sourceVid: String
     var episodeNumber: Int
@@ -601,14 +622,25 @@ actor PublicMetadataService {
                             guard let page = HTMLMetadata.officialSeasonPage(in: html, baseURL: url), page.seriesID == id else {
                                 throw PublicMetadataError.noMetadata
                             }
-                            guard let actualGroup = page.groupID else { throw PublicMetadataError.noMetadata }
-                            guard actualGroup == groupID else { return (number, id, nil, nil) }
-                            var season = page.season
                             guard let confirmedNumber = page.explicitNumber ?? baseTitle.flatMap({
                                 HTMLMetadata.numberOfSeason(title: page.title, baseTitle: $0)
                             }) else {
                                 return (number, id, nil, "同剧作品 ID \(id) 缺少可核对的季号。")
                             }
+                            guard OfficialSeasonGroupVerification.accepts(
+                                expectedGroupID: groupID,
+                                candidateGroupID: page.groupID,
+                                listedSeasonNumber: pageCandidates[id],
+                                candidateSeasonNumber: confirmedNumber,
+                                expectedBaseTitle: baseTitle,
+                                candidateBaseTitle: HTMLMetadata.seasonSearchTitle(page.title)
+                            ) else {
+                                if page.groupID != nil {
+                                    return (number, id, nil, nil)
+                                }
+                                return (number, id, nil, "同剧作品 ID \(id) 缺少分组信息，且不在相同标题季列表中。")
+                            }
+                            var season = page.season
                             season.seasonNumber = confirmedNumber
                             season.title = "第\(confirmedNumber)季"
                             guard season.episodeCount > 0, !season.isEpisodeCountEstimated else {

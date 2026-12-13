@@ -1400,6 +1400,57 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(merged.last?.sourceURL, "https://example.com/detail?s=3")
     }
 
+    func testSeasonListedOnCurrentDetailPageSurvivesMissingGroupIDOnItsDetailPage() {
+        XCTAssertTrue(OfficialSeasonGroupVerification.accepts(
+            expectedGroupID: "same-series-group",
+            candidateGroupID: nil,
+            listedSeasonNumber: 4,
+            candidateSeasonNumber: 4,
+            expectedBaseTitle: "测试漫剧",
+            candidateBaseTitle: "测试漫剧"
+        ))
+        XCTAssertFalse(OfficialSeasonGroupVerification.accepts(
+            expectedGroupID: "same-series-group",
+            candidateGroupID: nil,
+            listedSeasonNumber: nil,
+            candidateSeasonNumber: 4,
+            expectedBaseTitle: "测试漫剧",
+            candidateBaseTitle: nil
+        ))
+        XCTAssertFalse(OfficialSeasonGroupVerification.accepts(
+            expectedGroupID: "same-series-group",
+            candidateGroupID: nil,
+            listedSeasonNumber: 3,
+            candidateSeasonNumber: 4,
+            expectedBaseTitle: "测试漫剧",
+            candidateBaseTitle: "测试漫剧"
+        ))
+        XCTAssertTrue(OfficialSeasonGroupVerification.accepts(
+            expectedGroupID: "same-series-group",
+            candidateGroupID: nil,
+            listedSeasonNumber: nil,
+            candidateSeasonNumber: 4,
+            expectedBaseTitle: "测试漫剧",
+            candidateBaseTitle: "测试漫剧第四季"
+        ))
+        XCTAssertFalse(OfficialSeasonGroupVerification.accepts(
+            expectedGroupID: "same-series-group",
+            candidateGroupID: nil,
+            listedSeasonNumber: nil,
+            candidateSeasonNumber: 4,
+            expectedBaseTitle: "测试漫剧",
+            candidateBaseTitle: "测试漫剧番外"
+        ))
+        XCTAssertFalse(OfficialSeasonGroupVerification.accepts(
+            expectedGroupID: "same-series-group",
+            candidateGroupID: "another-series-group",
+            listedSeasonNumber: 4,
+            candidateSeasonNumber: 4,
+            expectedBaseTitle: "测试漫剧",
+            candidateBaseTitle: "测试漫剧"
+        ))
+    }
+
     func testRedFruitManjuShareFixtureUsesCurrentSeriesMetadataOnly() throws {
         let projectRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
