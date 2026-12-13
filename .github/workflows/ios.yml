@@ -118,6 +118,7 @@ jobs:
               -project RedFruitTracker.xcodeproj \
               -scheme RedFruitTracker \
               -destination "platform=iOS Simulator,id=$device_id" \
+              -derivedDataPath build/DerivedData \
               -resultBundlePath TestResults.xcresult \
               CODE_SIGNING_ALLOWED=NO \
               -parallel-testing-enabled NO \
@@ -131,6 +132,7 @@ jobs:
               -project RedFruitTracker.xcodeproj \
               -scheme RedFruitTracker \
               -destination "platform=iOS Simulator,id=$device_id" \
+              -derivedDataPath build/DerivedData \
               -resultBundlePath TestResults.xcresult \
               CODE_SIGNING_ALLOWED=NO \
               "-only-testing:RedFruitTrackerTests" \
@@ -141,6 +143,7 @@ jobs:
               -project RedFruitTracker.xcodeproj \
               -scheme RedFruitTracker \
               -destination "platform=iOS Simulator,id=$device_id" \
+              -derivedDataPath build/DerivedData \
               -resultBundlePath TestResults.xcresult \
               CODE_SIGNING_ALLOWED=NO \
               | tee xcodebuild-test.log || test_status=$?
