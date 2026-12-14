@@ -137,7 +137,13 @@ final class LibraryModelTests: XCTestCase {
         let container = try ModelContainer(for: schema, configurations: [configuration])
         let context = container.mainContext
         let date = Date(timeIntervalSince1970: 1_800_000_000)
-        let originalMediaData = Data((0..<1_500_000).map { UInt8($0 % 251) })
+        let originalMedia = RelatedScreenshotAttachment(
+            data: Data((0..<1_500_000).map { UInt8($0 % 251) }),
+            filename: "original-live-photo.heic",
+            pairedVideo: Data((0..<1_000_000).map { UInt8(($0 * 7) % 251) }),
+            pairedVideoFilename: "original-live-photo.mov"
+        )
+        let originalMediaData = try XCTUnwrap(RelatedScreenshotImage.archivedData(from: [originalMedia]))
 
         let series = SeriesRecord(
             sourceSeriesID: "backup-series",
@@ -217,6 +223,7 @@ final class LibraryModelTests: XCTestCase {
         let portable = try PortableBackupArchive.decode(portableData)
         XCTAssertEqual(portable.archive, archive)
         XCTAssertEqual(portable.archive.series.first?.relatedScreenshotData, originalMediaData)
+        XCTAssertEqual(RelatedScreenshotImage.attachments(from: portable.archive.series.first?.relatedScreenshotData), [originalMedia])
     }
 
     @MainActor
@@ -1476,6 +1483,47 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertNil(personal.nextSeasonDate)
         XCTAssertEqual(personal.myRating, 8.5)
         XCTAssertEqual(personal.review, "已有评价")
+    }
+
+    @MainActor
+    func testPublicSeasonSearchFindsLaterSeasonsAfterHTTP444() async throws {
+        let title = "九恶妃每日一问，陛下驾崩了吗？"
+        let group = "7663690676885802009"
+        let first = "7662285499981122585"
+        let eighth = "7700504170154970174"
+        let ninth = "7706563115583818777"
+        let unrelated = "7706535329108347929"
+        func detail(_ id: String, _ title: String, _ episodes: Int) -> String {
+            #"<script>_ROUTER_DATA={"loaderData":{"detail_page":{"seriesDetail":{"series_id":"\#(id)","series_name":"\#(title)","episode_cnt":\#(episodes),"season_info":{"series_group_id":"\#(group)"}}}}};</script>"#
+        }
+        let pages = [
+            first: detail(first, title, 72),
+            eighth: detail(eighth, title + "第八季", 300),
+            ninth: detail(ninth, title + "第九季", 190)
+        ]
+        let service = PublicMetadataService { url in
+            if url.path == "/api/search/result" { throw PublicMetadataError.httpStatus(444) }
+            if url.path.hasPrefix("/search/") {
+                let page = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "page" })?.value
+                if page == "2" {
+                    return #"{"searchList":[{"video_data":{"series_id":"\#(ninth)","series_title":"\#(title)第九季"}}],"pageNum":2,"totalPages":2}"#
+                }
+                if url.path == "/search/" + title {
+                    return #"{"searchList":[{"video_data":{"series_id":"\#(eighth)","series_title":"\#(title)第八季"}},{"video_data":{"series_id":"\#(unrelated)","series_title":"逐鸾第六季"}}],"pageNum":1,"totalPages":2}"#
+                }
+                return #"{"searchList":[],"pageNum":1,"totalPages":1}"#
+            }
+            guard let id = HTMLMetadata.officialSeriesID(in: url), let html = pages[id] else {
+                throw PublicMetadataError.noMetadata
+            }
+            return html
+        }
+        let metadata = try await service.fetch(from: HTMLMetadata.officialDetailURL(seriesID: first), refresh: true)
+        XCTAssertEqual(metadata.seasons.map(\.seasonNumber), [1, 8, 9])
+        XCTAssertEqual(metadata.seasons.map(\.episodeCount), [72, 300, 190])
+        XCTAssertEqual(metadata.confirmedSeasonNumbersByID, [first: 1, eighth: 8, ninth: 9])
+        XCTAssertFalse(metadata.seasonRefreshIssues.contains { $0.contains("444") || $0.contains(unrelated) })
     }
 
     @MainActor

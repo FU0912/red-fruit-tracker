@@ -1,11 +1,22 @@
 import AppIntents
 import Foundation
-import UIKit
 
 @MainActor
 enum ShortcutImportQueue {
     static let didChange = Notification.Name("RedFruitTracker.shortcutImportQueueDidChange")
     private static let key = "redFruitTracker.shortcutImportURLs"
+    private static let pendingPasteKey = "redFruitTracker.shortcutPendingPaste"
+
+    static func requestPaste() {
+        UserDefaults.standard.set(true, forKey: pendingPasteKey)
+        NotificationCenter.default.post(name: didChange, object: nil)
+    }
+
+    static func consumePasteRequest() -> Bool {
+        guard UserDefaults.standard.bool(forKey: pendingPasteKey) else { return false }
+        UserDefaults.standard.removeObject(forKey: pendingPasteKey)
+        return true
+    }
 
     static func enqueue(_ url: URL) {
         var values = UserDefaults.standard.stringArray(forKey: key) ?? []
@@ -37,8 +48,11 @@ struct ImportRedFruitFromClipboardIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let clipboardText = shareText ?? UIPasteboard.general.string ?? UIPasteboard.general.url?.absoluteString ?? ""
-        guard let url = ClipboardShareDetector.redFruitURL(in: clipboardText) else {
+        guard let shareText else {
+            ShortcutImportQueue.requestPaste()
+            return .result(dialog: "正在从剪贴板导入红果作品。")
+        }
+        guard let url = ClipboardShareDetector.redFruitURL(in: shareText) else {
             return .result(dialog: "剪贴板里没有可识别的红果作品链接。")
         }
 

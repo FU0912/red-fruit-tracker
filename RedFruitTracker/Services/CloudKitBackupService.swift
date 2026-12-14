@@ -383,7 +383,7 @@ struct LibraryBackupArchive: Codable, Equatable, Sendable {
         }
     }
 
-    func encodedData() throws -> Data {
+    func encodedData(dataEncodingStrategy: JSONEncoder.DataEncodingStrategy = .base64) throws -> Data {
         var archive = self
         var assets = coverImages ?? [:]
         for url in coverURLs where assets[url] == nil {
@@ -392,6 +392,7 @@ struct LibraryBackupArchive: Codable, Equatable, Sendable {
         archive.coverImages = assets.isEmpty ? nil : assets
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
+        encoder.dataEncodingStrategy = dataEncodingStrategy
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return try encoder.encode(archive)
     }

@@ -262,7 +262,7 @@ struct RootView: View {
             defer { isCreatingBackup = false }
             do {
                 await Task.yield()
-                try modelContext.saveAndNotifyCloudBackup()
+                if modelContext.hasChanges { try modelContext.save() }
                 let exportedAt = Date.now
                 backupExportDocument = ManualBackupFileDocument(
                     modelContainer: modelContext.container,
@@ -344,10 +344,16 @@ struct RootView: View {
 
     @MainActor
     private func startPendingShortcutImport() {
-        guard scenePhase == .active, !isShowingAdd, clipboardImportURL == nil,
-              let url = ShortcutImportQueue.first() else { return }
-        selectedTab = 0
-        startClipboardImport(url)
+        guard scenePhase == .active, !isShowingAdd, clipboardImportURL == nil else { return }
+        if let url = ShortcutImportQueue.first() {
+            selectedTab = 0
+            startClipboardImport(url)
+        } else if ShortcutImportQueue.consumePasteRequest() {
+            selectedTab = 0
+            let pasteboard = UIPasteboard.general
+            let text = pasteboard.hasStrings ? pasteboard.string : pasteboard.url?.absoluteString
+            importPastedShare(text.map { [$0] } ?? [])
+        }
     }
 
     @MainActor
@@ -2943,10 +2949,6 @@ struct AddSeriesView: View {
                         .textInputAutocapitalization(.never)
                         .keyboardType(.URL)
                         .accessibilityIdentifier("add-series-source-url")
-                    PasteButton(payloadType: String.self) { strings in
-                        guard let text = strings.first(where: { URLExtractor.firstURL(in: $0) != nil }) else { return }
-                        sourceURLText = text
-                    }
 
                     Button(action: fetchMetadata) {
                         HStack {

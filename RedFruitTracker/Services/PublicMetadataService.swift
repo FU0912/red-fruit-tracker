@@ -555,8 +555,17 @@ actor PublicMetadataService {
         }
 
         if let baseTitle {
+            var usePublicSearchPage = false
             do {
-                let firstPage = try await searchSeasons(query: baseTitle, baseTitle: baseTitle, page: 1, refresh: refresh)
+                let firstPage: (matches: [String: Int], hasMore: Bool, totalPages: Int)
+                do {
+                    firstPage = try await searchSeasons(query: baseTitle, baseTitle: baseTitle, page: 1, refresh: refresh)
+                } catch PublicMetadataError.httpStatus(444) {
+                    usePublicSearchPage = true
+                    firstPage = try await searchSeasons(
+                        query: baseTitle, baseTitle: baseTitle, page: 1, refresh: refresh, usePublicPage: true
+                    )
+                }
                 for (id, number) in firstPage.matches where id != current.seriesID {
                     candidates[id] = number
                 }
@@ -565,6 +574,7 @@ actor PublicMetadataService {
                     issues.append("官网搜索结果超出本次可核对范围，季数清单可能不完整。")
                 }
                 if pageLimit > 1 {
+                    let usesPublicPage = usePublicSearchPage
                     for start in stride(from: 2, through: pageLimit, by: 4) {
                         try Task.checkCancellation()
                         let pageRange = start...min(start + 3, pageLimit)
@@ -573,7 +583,8 @@ actor PublicMetadataService {
                                 group.addTask {
                                     do {
                                         let result = try await self.searchSeasons(
-                                            query: baseTitle, baseTitle: baseTitle, page: page, refresh: refresh
+                                            query: baseTitle, baseTitle: baseTitle, page: page,
+                                            refresh: refresh, usePublicPage: usesPublicPage
                                         )
                                         return (page, result.matches, nil)
                                     } catch {
@@ -612,7 +623,10 @@ actor PublicMetadataService {
                 try Task.checkCancellation()
                 for suffix in ["第\(number)季", String(number)] {
                     do {
-                        let result = try await searchSeasons(query: baseTitle + suffix, baseTitle: baseTitle, page: 1, refresh: refresh)
+                        let result = try await searchSeasons(
+                            query: baseTitle + suffix, baseTitle: baseTitle, page: 1,
+                            refresh: refresh, usePublicPage: usePublicSearchPage
+                        )
                         let matches = result.matches.filter { $0.key != current.seriesID && $0.value == number }
                         for (id, number) in matches { candidates[id] = number }
                         if !matches.isEmpty { break }
@@ -751,14 +765,32 @@ actor PublicMetadataService {
         return (seasons.sorted { $0.seasonNumber < $1.seasonNumber }, firstSeasonTitle ?? confirmedBaseTitle, issues, rejectedIDs)
     }
 
-    private func searchSeasons(query: String, baseTitle: String, page: Int, refresh: Bool) async throws
+    private func searchSeasons(query: String, baseTitle: String, page: Int, refresh: Bool, usePublicPage: Bool = false) async throws
         -> (matches: [String: Int], hasMore: Bool, totalPages: Int) {
         var url = URLComponents(string: "https://hongguoduanju.com/api/search/result")!
-        url.queryItems = [URLQueryItem(name: "query", value: query)]
-        if page > 1 { url.queryItems?.append(URLQueryItem(name: "page", value: String(page))) }
-        let body = try await requestHTML(from: url.url!, refresh: refresh)
-        let result = try HTMLMetadata.seasonSearchMatches(in: body, baseTitle: baseTitle)
-        return (result.matches, result.hasMore, result.totalPages)
+        if usePublicPage {
+            var segmentCharacters = CharacterSet.urlPathAllowed
+            segmentCharacters.remove(charactersIn: "/%")
+            guard let keyword = query.addingPercentEncoding(withAllowedCharacters: segmentCharacters) else {
+                throw PublicMetadataError.unsupportedURL
+            }
+            url.percentEncodedPath = "/search/" + keyword
+        } else {
+            url.queryItems = [URLQueryItem(name: "query", value: query)]
+        }
+        if page > 1 {
+            url.queryItems = (url.queryItems ?? []) + [URLQueryItem(name: "page", value: String(page))]
+        }
+        guard let searchURL = url.url else { throw PublicMetadataError.unsupportedURL }
+        let body: String
+        if let loadPage {
+            body = try await loadPage(searchURL)
+        } else if usePublicPage {
+            body = try await OfficialSeasonSearchPage.read(searchURL)
+        } else {
+            body = try await requestHTML(from: searchURL, refresh: refresh)
+        }
+        return try HTMLMetadata.seasonSearchMatches(in: body, baseTitle: baseTitle, sameTitleOnly: usePublicPage)
     }
 
     private func requestHTML(from url: URL, refresh: Bool) async throws -> String {
@@ -1352,7 +1384,7 @@ enum HTMLMetadata {
         )
     }
 
-    static func seasonSearchMatches(in body: String, baseTitle: String) throws
+    static func seasonSearchMatches(in body: String, baseTitle: String, sameTitleOnly: Bool = false) throws
         -> (matches: [String: Int], hasMore: Bool, totalPages: Int) {
         guard let json = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
               let rows = json["searchList"] as? [[String: Any]] else { throw PublicMetadataError.invalidResponse }
@@ -1363,7 +1395,7 @@ enum HTMLMetadata {
                   let title = firstScalarText(for: ["series_title", "series_name", "title"], in: video)
                     ?? firstScalarText(for: ["name"], in: row),
                   let number = numberOfSeason(title: title, baseTitle: baseTitle)
-                    ?? explicitSeasonNumber(in: title) else { continue }
+                    ?? (sameTitleOnly ? nil : explicitSeasonNumber(in: title)) else { continue }
             matches[id] = number
         }
         let numberedPagesRemain = (json["pageNum"] as? Int ?? 0) < (json["totalPages"] as? Int ?? 0)
