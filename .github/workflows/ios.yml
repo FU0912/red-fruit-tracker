@@ -131,7 +131,6 @@ jobs:
               "-only-testing:RedFruitTrackerTests/LibraryModelTests/testSeasonListedOnCurrentDetailPageSurvivesMissingGroupIDOnItsDetailPage" \
               "-only-testing:RedFruitTrackerTests/LibraryModelTests/testSeasonParserReadsSnakeCaseSeasonListAndEpisodeIndexes" \
               "-only-testing:RedFruitTrackerTests/LibraryModelTests/testOfficialSeasonDiscoveryDisplaysOneHundredVerifiedSeasons" \
-              "-only-testing:RedFruitTrackerTests/LibraryModelTests/testBackgroundBackupSnapshotPreservesSourceMediaBytes" \
               | tee xcodebuild-test.log || test_status=$?
           elif [ "${{ inputs.startup_compat_only }}" = "true" ]; then
             xcodebuild test \

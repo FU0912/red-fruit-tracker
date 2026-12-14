@@ -1533,44 +1533,6 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(metadata.confirmedSeasonNumbersByID.count, 100)
     }
 
-    @MainActor
-    func testBackgroundBackupSnapshotPreservesSourceMediaBytes() async throws {
-        let schema = Schema([
-            SeriesRecord.self,
-            SeasonRecord.self,
-            EpisodeRecord.self,
-            PersonalRecord.self,
-            OfficialSnapshot.self,
-            ImportInboxItem.self,
-            UpdateNotificationRecord.self
-        ])
-        let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
-        let container = try ModelContainer(for: schema, configurations: [configuration])
-        let sourceBytes = Data((0..<512_000).map { UInt8($0 % 251) })
-        let series = SeriesRecord(
-            sourceSeriesID: "backup-background-snapshot",
-            title: "背景快照验证",
-            relatedScreenshotData: sourceBytes
-        )
-        container.mainContext.insert(series)
-        container.mainContext.insert(SeasonRecord(
-            sourceSeriesID: series.sourceSeriesID,
-            seasonNumber: 1,
-            episodeCount: 100
-        ))
-
-        let exportedAt = Date(timeIntervalSince1970: 1_800_000_000)
-        let foregroundArchive = try LibraryBackupArchive.export(from: container.mainContext, exportedAt: exportedAt)
-        let backgroundArchive = try await LibraryBackupExporter.export(from: container.mainContext, exportedAt: exportedAt)
-
-        XCTAssertEqual(backgroundArchive, foregroundArchive)
-        let data = try PortableBackupArchive.encodedData(from: backgroundArchive)
-        let restored = try PortableBackupArchive.decode(data)
-        XCTAssertEqual(restored.archive.series.first?.relatedScreenshotData, sourceBytes)
-        XCTAssertEqual(restored.archive.recordCount, backgroundArchive.recordCount)
-        XCTAssertEqual(restored.archive.seasons.map(\.seasonNumber), [1])
-    }
-
     func testStructuredHeatAndRatingOutrankGenericOpenGraphValues() {
         let html = #"""
         <meta property="og:heat" content="4100万">

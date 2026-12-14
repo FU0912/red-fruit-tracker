@@ -9,21 +9,35 @@ import UniformTypeIdentifiers
 private struct ManualBackupFileDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.redFruitPortableBackup, .json] }
 
-    let data: Data
+    private enum Source {
+        case data(Data)
+        case library(ModelContainer, Date)
+    }
 
-    init(data: Data) {
-        self.data = data
+    private let source: Source
+
+    init(modelContainer: ModelContainer, exportedAt: Date) {
+        source = .library(modelContainer, exportedAt)
     }
 
     init(configuration: ReadConfiguration) throws {
         guard let data = configuration.file.regularFileContents else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        self.data = data
+        source = .data(data)
     }
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: data)
+        let data: Data
+        switch source {
+        case .data(let contents):
+            data = contents
+        case .library(let modelContainer, let exportedAt):
+            let context = ModelContext(modelContainer)
+            let archive = try LibraryBackupArchive.export(from: context, exportedAt: exportedAt)
+            data = try PortableBackupArchive.encodedData(from: archive)
+        }
+        return FileWrapper(regularFileWithContents: data)
     }
 }
 
@@ -248,13 +262,14 @@ struct RootView: View {
             defer { isCreatingBackup = false }
             do {
                 await Task.yield()
-                let archive = try await LibraryBackupExporter.export(from: modelContext, exportedAt: .now)
-                let data = try await Task.detached(priority: .userInitiated) {
-                    try PortableBackupArchive.encodedData(from: archive)
-                }.value
-                backupExportDocument = ManualBackupFileDocument(data: data)
-                backupExportFilename = "漫剧记录备份_\(BackupDestination.timestamp(archive.exportedAt, calendar: .autoupdatingCurrent))"
-                pendingManualBackupTimestamp = archive.exportedAt
+                try modelContext.saveAndNotifyCloudBackup()
+                let exportedAt = Date.now
+                backupExportDocument = ManualBackupFileDocument(
+                    modelContainer: modelContext.container,
+                    exportedAt: exportedAt
+                )
+                backupExportFilename = "漫剧记录备份_\(BackupDestination.timestamp(exportedAt, calendar: .autoupdatingCurrent))"
+                pendingManualBackupTimestamp = exportedAt
                 isExportingBackup = true
             } catch {
                 fileBackupFeedback = "导出失败。\(error.localizedDescription)"

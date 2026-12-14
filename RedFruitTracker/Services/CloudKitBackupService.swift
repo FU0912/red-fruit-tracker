@@ -650,22 +650,6 @@ struct LibraryBackupArchive: Codable, Equatable, Sendable {
     }
 }
 
-@ModelActor
-actor LibraryBackupSnapshotActor {
-    func export(exportedAt: Date = .now) throws -> LibraryBackupArchive {
-        try LibraryBackupArchive.export(from: modelContext, exportedAt: exportedAt)
-    }
-}
-
-enum LibraryBackupExporter {
-    @MainActor
-    static func export(from context: ModelContext, exportedAt: Date = .now) async throws -> LibraryBackupArchive {
-        try context.save()
-        let snapshotter = LibraryBackupSnapshotActor(modelContainer: context.container)
-        return try await snapshotter.export(exportedAt: exportedAt)
-    }
-}
-
 enum CloudBackupState: Equatable {
     case idle
     case syncing
