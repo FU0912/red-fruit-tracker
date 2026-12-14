@@ -339,7 +339,6 @@ struct LibraryBackupArchive: Codable, Equatable, Sendable {
         self.updateNotifications = updateNotifications
     }
 
-    @MainActor
     static func export(from context: ModelContext, exportedAt: Date = .now) throws -> Self {
         Self(
             exportedAt: exportedAt,
@@ -648,6 +647,22 @@ struct LibraryBackupArchive: Codable, Equatable, Sendable {
                 existingNotifications.append(record)
             }
         }
+    }
+}
+
+@ModelActor
+actor LibraryBackupSnapshotActor {
+    func export(exportedAt: Date = .now) throws -> LibraryBackupArchive {
+        try LibraryBackupArchive.export(from: modelContext, exportedAt: exportedAt)
+    }
+}
+
+enum LibraryBackupExporter {
+    @MainActor
+    static func export(from context: ModelContext, exportedAt: Date = .now) async throws -> LibraryBackupArchive {
+        try context.save()
+        let snapshotter = LibraryBackupSnapshotActor(modelContainer: context.container)
+        return try await snapshotter.export(exportedAt: exportedAt)
     }
 }
 

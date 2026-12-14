@@ -31,6 +31,10 @@ struct PublicSeriesMetadata {
     var nextSeasonDateUnknown = false
 }
 
+enum SeasonDiscoveryLimits {
+    static let maximumSeasons = 100
+}
+
 struct CoverImageCandidate: Hashable, Sendable {
     let url: String
     let context: String
@@ -556,7 +560,7 @@ actor PublicMetadataService {
                 for (id, number) in firstPage.matches where id != current.seriesID {
                     candidates[id] = number
                 }
-                let pageLimit = min(max(firstPage.totalPages, 1), 50)
+                let pageLimit = min(max(firstPage.totalPages, 1), SeasonDiscoveryLimits.maximumSeasons)
                 if firstPage.totalPages > pageLimit || (pageLimit == 1 && firstPage.hasMore) {
                     issues.append("官网搜索结果超出本次可核对范围，季数清单可能不完整。")
                 }
@@ -604,7 +608,7 @@ actor PublicMetadataService {
                 ?? HTMLMetadata.numberOfSeason(title: current.title, baseTitle: baseTitle) ?? 1
             let foundNumbers = Set(candidates.values).union([currentNumber])
             let missing = (1...max(1, foundNumbers.max() ?? 1)).filter { !foundNumbers.contains($0) }
-            for number in missing.prefix(6) {
+            for number in missing.prefix(SeasonDiscoveryLimits.maximumSeasons - 1) {
                 try Task.checkCancellation()
                 for suffix in ["第\(number)季", String(number)] {
                     do {
@@ -619,14 +623,16 @@ actor PublicMetadataService {
                     }
                 }
             }
-            if missing.count > 6 { issues.append("待补查的季号较多，部分缺号尚未核对。") }
+            if missing.count >= SeasonDiscoveryLimits.maximumSeasons {
+                issues.append("待补查的季号较多，部分缺号尚未核对。")
+            }
         }
 
         let verifiedLocalNumbers = storedSeasonNumbers
         var visited = Set([current.seriesID])
         var verified: [PublicSeasonMetadata] = []
         var rejectedIDs: Set<String> = []
-        let verificationLimit = 48
+        let verificationLimit = SeasonDiscoveryLimits.maximumSeasons
         typealias CheckedSeason = (number: Int, id: String, season: PublicSeasonMetadata?, issue: String?, related: [String: Int])
         while visited.count <= verificationLimit {
             try Task.checkCancellation()
@@ -2202,7 +2208,7 @@ enum HTMLMetadata {
         let globalSeasonCount = firstNumber(in: html, patterns: [
             #"(?:共|total\s*)\s*([0-9]{1,3})\s*(?:季|seasons?)"#
         ])
-        if seasonsByNumber.isEmpty, let globalSeasonCount, (1...99).contains(globalSeasonCount) {
+        if seasonsByNumber.isEmpty, let globalSeasonCount, (1...SeasonDiscoveryLimits.maximumSeasons).contains(globalSeasonCount) {
             for number in 1...globalSeasonCount {
                 seasonsByNumber[number] = PublicSeasonMetadata(
                     seasonNumber: number,

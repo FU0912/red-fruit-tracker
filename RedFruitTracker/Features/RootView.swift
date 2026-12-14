@@ -102,7 +102,22 @@ struct RootView: View {
             clipboardImportOverlay
         }
         .overlay(alignment: .top) {
-            if let backupSuccessMessage {
+            if isCreatingBackup {
+                HStack(spacing: 9) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("正在准备备份…")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(.regularMaterial, in: Capsule())
+                .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+                .padding(.horizontal, 20)
+                .padding(.top, 12)
+                .accessibilityIdentifier("backup-preparation-toast")
+            } else if let backupSuccessMessage {
                 HStack(spacing: 9) {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(.green)
@@ -232,7 +247,8 @@ struct RootView: View {
         Task { @MainActor in
             defer { isCreatingBackup = false }
             do {
-                let archive = try LibraryBackupArchive.export(from: modelContext)
+                await Task.yield()
+                let archive = try await LibraryBackupExporter.export(from: modelContext, exportedAt: .now)
                 let data = try await Task.detached(priority: .userInitiated) {
                     try PortableBackupArchive.encodedData(from: archive)
                 }.value
@@ -649,9 +665,6 @@ private struct LibraryView: View {
                         hasSeries: !visibleSeries.isEmpty
                     )
                     if !visibleSeries.isEmpty {
-                        PasteButton(payloadType: String.self, onPaste: onPasteShare)
-                            .labelStyle(.iconOnly)
-                            .accessibilityIdentifier("library-paste-share")
                         Button(action: onAdd) {
                             Image(systemName: "plus")
                             .font(.title2.weight(.medium))
@@ -3054,7 +3067,7 @@ struct AddSeriesView: View {
                         .accessibilityIdentifier("manual-season-toggle")
                         .disabled(completionStatus == SeriesCompletionStatus.completed.rawValue)
                     if includeFirstSeason {
-                        Stepper("第\(firstSeasonNumber)季", value: $firstSeasonNumber, in: 1...99)
+                        Stepper("第\(firstSeasonNumber)季", value: $firstSeasonNumber, in: 1...SeasonDiscoveryLimits.maximumSeasons)
                             .disabled(completionStatus == SeriesCompletionStatus.completed.rawValue)
                         Stepper("预计 \(firstSeasonEpisodeCount) 集", value: $firstSeasonEpisodeCount, in: 0...999)
                             .disabled(completionStatus == SeriesCompletionStatus.completed.rawValue)

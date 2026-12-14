@@ -275,7 +275,7 @@ final class RedFruitTrackerUITests: XCTestCase {
         XCTAssertTrue(app.buttons["update-notification-edit"].exists)
     }
 
-    func testManualAddAndSystemPasteUseSeparateButtons() {
+    func testManualAddButtonOpensTheAddForm() {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing", "--ui-testing-fixture"]
         app.launch()
@@ -288,7 +288,7 @@ final class RedFruitTrackerUITests: XCTestCase {
         app.buttons["取消"].tap()
         XCTAssertFalse(app.navigationBars["添加作品"].waitForExistence(timeout: 1))
 
-        XCTAssertTrue(app.buttons["library-paste-share"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["library-paste-share"].exists)
     }
 
     func testStatisticsShowsWatchedWorkTagDistribution() {

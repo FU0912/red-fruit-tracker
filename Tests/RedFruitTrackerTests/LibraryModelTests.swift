@@ -1478,6 +1478,98 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(personal.review, "已有评价")
     }
 
+    @MainActor
+    func testOfficialSeasonDiscoveryDisplaysOneHundredVerifiedSeasons() async throws {
+        let groupID = "7687578945746652184"
+        let idPrefix: Int64 = 7_685_000_000_000_000_000
+        let ids = Dictionary(uniqueKeysWithValues: (1...100).map { ($0, String(idPrefix + Int64($0))) })
+        let recommendations = (2...100).map { number in
+            ["series_id": ids[number]!, "series_name": "百季长剧第\(number)季"] as [String: Any]
+        }
+        var pages: [URL: String] = [:]
+        for number in 1...100 {
+            let seriesID = ids[number]!
+            let detail: [String: Any] = [
+                "series_id": seriesID,
+                "series_name": "百季长剧第\(number)季",
+                "episode_cnt": 10,
+                "season_info": [
+                    "series_group_id": groupID,
+                    "season_number": number
+                ]
+            ]
+            let routeData: [String: Any] = [
+                "loaderData": [
+                    "detail_page": ["seriesDetail": detail]
+                ]
+            ]
+            let recommendationData: [String: Any] = [
+                "videoList": [],
+                "relatedDramas": number == 1 ? recommendations : []
+            ]
+            let arguments: [Any] = ["detail_page", "recommendations", recommendationData]
+            let routeJSON = String(decoding: try JSONSerialization.data(withJSONObject: routeData), as: UTF8.self)
+            let argumentJSON = String(decoding: try JSONSerialization.data(withJSONObject: arguments), as: UTF8.self)
+                .replacingOccurrences(of: "\"", with: "&quot;")
+            let html = """
+            <script>_ROUTER_DATA=\(routeJSON);</script>
+            <script data-fn-name="r" data-fn-args='\(argumentJSON)'></script>
+            """
+            pages[HTMLMetadata.officialDetailURL(seriesID: seriesID)] = html
+        }
+        let service = PublicMetadataService { url in
+            if url.path == "/api/search/result" {
+                return #"{"searchList":[],"pageNum":1,"totalPages":1,"hasMore":false}"#
+            }
+            guard let html = pages[url] else { throw PublicMetadataError.noMetadata }
+            return html
+        }
+
+        let firstURL = HTMLMetadata.officialDetailURL(seriesID: ids[1]!)
+        let metadata = try await service.fetch(from: firstURL)
+
+        XCTAssertEqual(metadata.seasons.map(\.seasonNumber), Array(1...100))
+        XCTAssertEqual(metadata.seasons.map(\.episodeCount), Array(repeating: 10, count: 100))
+        XCTAssertEqual(metadata.confirmedSeasonNumbersByID.count, 100)
+    }
+
+    @MainActor
+    func testBackgroundBackupSnapshotPreservesSourceMediaBytes() async throws {
+        let schema = Schema([
+            SeriesRecord.self,
+            SeasonRecord.self,
+            EpisodeRecord.self,
+            PersonalRecord.self,
+            OfficialSnapshot.self,
+            ImportInboxItem.self,
+            UpdateNotificationRecord.self
+        ])
+        let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+        let container = try ModelContainer(for: schema, configurations: [configuration])
+        let sourceBytes = Data((0..<512_000).map { UInt8($0 % 251) })
+        let series = SeriesRecord(
+            sourceSeriesID: "backup-background-snapshot",
+            title: "背景快照验证",
+            relatedScreenshotData: sourceBytes
+        )
+        container.mainContext.insert(series)
+        container.mainContext.insert(SeasonRecord(
+            sourceSeriesID: series.sourceSeriesID,
+            seasonNumber: 1,
+            episodeCount: 100
+        ))
+
+        let exportedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let foregroundArchive = try LibraryBackupArchive.export(from: container.mainContext, exportedAt: exportedAt)
+        let backgroundArchive = try await LibraryBackupExporter.export(from: container.mainContext, exportedAt: exportedAt)
+
+        XCTAssertEqual(backgroundArchive, foregroundArchive)
+        let data = try PortableBackupArchive.encodedData(from: backgroundArchive)
+        let restored = try PortableBackupArchive.decode(data)
+        XCTAssertEqual(restored.archive.series.first?.relatedScreenshotData, sourceBytes)
+        XCTAssertEqual(restored.archive, backgroundArchive)
+    }
+
     func testStructuredHeatAndRatingOutrankGenericOpenGraphValues() {
         let html = #"""
         <meta property="og:heat" content="4100万">
