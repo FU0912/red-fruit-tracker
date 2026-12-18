@@ -75,9 +75,9 @@ struct RootView: View {
     @State private var fileBackupFeedback: String?
     @State private var isCreatingBackup = false
     @State private var isExportingBackup = false
+    @State private var backupExportDocument: ManualBackupFileDocument?
     @State private var backupExportFilename = "漫剧记录备份"
     @State private var pendingManualBackupTimestamp: Date?
-    @State private var pendingManualBackupPlaceholderURL: URL?
     @State private var isImportingBackup = false
     @State private var backupSuccessMessage: String?
     @State private var backupSuccessTask: Task<Void, Never>?
@@ -223,14 +223,13 @@ struct RootView: View {
                 }
             }
         }
-        .sheet(isPresented: $isExportingBackup) {
-            if let pendingManualBackupPlaceholderURL {
-                BackupExportDocumentPicker(fileURL: pendingManualBackupPlaceholderURL) { result in
-                    isExportingBackup = false
-                    writeManualBackup(result)
-                }
-            }
-        }
+        .fileExporter(
+            isPresented: $isExportingBackup,
+            document: backupExportDocument,
+            contentType: .redFruitPortableBackup,
+            defaultFilename: backupExportFilename,
+            onCompletion: finishManualBackupExport
+        )
         .metadataRefreshAlert(metadataRefresh.report, isPresented: Binding(
             get: { metadataRefresh.report != nil && scenePhase == .active },
             set: { if !$0 { metadataRefresh.dismissReport() } }
@@ -262,18 +261,25 @@ struct RootView: View {
     @MainActor
     private func exportBackup() {
         guard !isCreatingBackup, !isExportingBackup else { return }
-        do {
-            let exportedAt = Date.now
-            backupExportFilename = "漫剧记录备份_\(BackupDestination.timestamp(exportedAt, calendar: .autoupdatingCurrent))"
-            let placeholder = FileManager.default.temporaryDirectory
-                .appendingPathComponent(backupExportFilename)
-                .appendingPathExtension("rftbackup")
-            try Data().write(to: placeholder, options: .atomic)
-            pendingManualBackupPlaceholderURL = placeholder
-            pendingManualBackupTimestamp = exportedAt
-            isExportingBackup = true
-        } catch {
-            fileBackupFeedback = "导出失败。\(error.localizedDescription)"
+        isCreatingBackup = true
+        Task { @MainActor in
+            defer { isCreatingBackup = false }
+            do {
+                await Task.yield()
+                if modelContext.hasChanges { try modelContext.save() }
+                let exportedAt = Date.now
+                let snapshotter = LibraryBackupSnapshotActor(modelContainer: modelContext.container)
+                let archive = try await snapshotter.export(exportedAt: exportedAt)
+                let data = try await Task.detached(priority: .userInitiated) {
+                    try PortableBackupArchive.encodedData(from: archive)
+                }.value
+                backupExportDocument = ManualBackupFileDocument(data: data)
+                backupExportFilename = "漫剧记录备份_\(BackupDestination.timestamp(exportedAt, calendar: .autoupdatingCurrent))"
+                pendingManualBackupTimestamp = exportedAt
+                isExportingBackup = true
+            } catch {
+                fileBackupFeedback = "导出失败。\(error.localizedDescription)"
+            }
         }
     }
 
@@ -292,50 +298,22 @@ struct RootView: View {
     }
 
     @MainActor
-    private func writeManualBackup(_ result: Result<URL, Error>) {
-        let placeholder = pendingManualBackupPlaceholderURL
-        let exportedAt = pendingManualBackupTimestamp
-        pendingManualBackupPlaceholderURL = nil
-        pendingManualBackupTimestamp = nil
-
-        guard case .success(let destination) = result else {
-            if case .failure(let error) = result,
-               (error as? CocoaError)?.code != .userCancelled {
-                fileBackupFeedback = "导出失败。\(error.localizedDescription)"
-            }
-            cleanupBackupPlaceholder(placeholder)
-            return
+    private func finishManualBackupExport(_ result: Result<URL, Error>) {
+        defer {
+            backupExportDocument = nil
+            pendingManualBackupTimestamp = nil
         }
 
-        isCreatingBackup = true
-        Task { @MainActor in
-            defer {
-                isCreatingBackup = false
-                cleanupBackupPlaceholder(placeholder)
+        switch result {
+        case .success:
+            if let pendingManualBackupTimestamp {
+                lastFileBackupTimestamp = pendingManualBackupTimestamp.timeIntervalSince1970
             }
-            do {
-                if modelContext.hasChanges { try modelContext.save() }
-                let snapshotter = LibraryBackupSnapshotActor(modelContainer: modelContext.container)
-                let archive = try await snapshotter.export(exportedAt: exportedAt ?? .now)
-                let data = try await Task.detached(priority: .userInitiated) {
-                    try PortableBackupArchive.encodedData(from: archive)
-                }.value
-                let didAccess = destination.startAccessingSecurityScopedResource()
-                defer { if didAccess { destination.stopAccessingSecurityScopedResource() } }
-                try data.write(to: destination, options: .atomic)
-                if let exportedAt {
-                    lastFileBackupTimestamp = exportedAt.timeIntervalSince1970
-                }
-                showBackupSuccessToast("备份成功")
-            } catch {
-                fileBackupFeedback = "导出失败。\(error.localizedDescription)"
-            }
+            showBackupSuccessToast("备份成功")
+        case .failure(let error):
+            guard (error as? CocoaError)?.code != .userCancelled else { return }
+            fileBackupFeedback = "导出失败。\(error.localizedDescription)"
         }
-    }
-
-    private func cleanupBackupPlaceholder(_ url: URL?) {
-        guard let url else { return }
-        try? FileManager.default.removeItem(at: url)
     }
 
     @MainActor
@@ -1217,32 +1195,43 @@ private struct LibraryScrollObserver: UIViewRepresentable {
 private struct QuickPasteAddButton: View {
     let onPaste: ([String]) -> Void
     let onLongPress: () -> Void
-    @State private var suppressNextPaste = false
+    @State private var pressStartedAt: Date?
+    @State private var didLongPress = false
 
     var body: some View {
-        PasteButton(payloadType: String.self, onPaste: { strings in
-            if suppressNextPaste {
-                suppressNextPaste = false
-            } else {
-                onPaste(strings)
-            }
-        })
-        .labelStyle(.iconOnly)
-        .font(.title2.weight(.medium))
-        .foregroundStyle(Color.accentColor)
-        .frame(width: 54, height: 54)
-        .background(.regularMaterial, in: Circle())
+        Image(systemName: "plus")
+            .font(.title2.weight(.semibold))
+            .foregroundStyle(.white)
+            .frame(width: 54, height: 54)
+            .background(Color.accentColor, in: Circle())
         .overlay {
-            Circle().stroke(Color.accentColor.opacity(0.35), lineWidth: 1)
+            Circle().stroke(Color.white.opacity(0.55), lineWidth: 1)
         }
-        .clipShape(Circle())
-        .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+        .shadow(color: .black.opacity(0.22), radius: 8, y: 3)
         .contentShape(Circle())
-        .highPriorityGesture(
-            LongPressGesture(minimumDuration: 0.45, maximumDistance: 18)
-                .onEnded { _ in
-                    suppressNextPaste = true
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    let started = pressStartedAt ?? .now
+                    if pressStartedAt == nil { pressStartedAt = started }
+                    guard !didLongPress, value.translation.width.magnitude < 18,
+                          value.translation.height.magnitude < 18,
+                          started.distance(to: .now) >= 0.45 else { return }
+                    didLongPress = true
                     onLongPress()
+                }
+                .onEnded { value in
+                    let started = pressStartedAt ?? .now
+                    let isTap = !didLongPress
+                        && started.distance(to: .now) < 0.45
+                        && value.translation.width.magnitude < 18
+                        && value.translation.height.magnitude < 18
+                    if isTap {
+                        let text = UIPasteboard.general.hasStrings ? UIPasteboard.general.string : UIPasteboard.general.url?.absoluteString
+                        onPaste(text.map { [$0] } ?? [])
+                    }
+                    pressStartedAt = nil
+                    didLongPress = false
                 }
         )
         .accessibilityLabel("从剪贴板添加作品，长按手动添加")

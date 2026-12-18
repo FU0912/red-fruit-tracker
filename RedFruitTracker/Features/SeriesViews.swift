@@ -154,19 +154,6 @@ struct SeriesDetailView: View {
                 .accessibilityLabel(isRefreshingSeries ? "作品选项，正在更新" : "作品选项")
                 .accessibilityIdentifier("series-options-menu")
             }
-            ToolbarItemGroup(placement: .keyboard) {
-                Button("上一项") { focusPreviousInput() }
-                    .disabled(focusedInput == nil)
-                Button(focusedInput == .review ? "完成" : "下一项") {
-                    if focusedInput == .review {
-                        focusedInput = nil
-                    } else {
-                        focusNextInput()
-                    }
-                }
-                .accessibilityIdentifier("detail-keyboard-next")
-                Spacer()
-            }
         }
         .overlay(alignment: .top) {
             if let copySuccessMessage {
@@ -743,7 +730,8 @@ struct SeriesDetailView: View {
                         initialRating: personalRecord.myRating,
                         usesDarkAppearance: true,
                         focusBinding: $focusedInput,
-                        inputFocus: .workRating
+                        inputFocus: .workRating,
+                        onNext: focusNextInput
                     ) { value in
                         commitPersonalRating(value, for: personalRecord)
                     }
@@ -755,6 +743,7 @@ struct SeriesDetailView: View {
                         usesDarkAppearance: true,
                         focusBinding: $focusedInput,
                         inputFocus: .review,
+                        onNext: focusNextInput,
                         onCommit: { value in
                             commitPersonalReview(value, for: personalRecord)
                         }
@@ -1023,6 +1012,7 @@ struct SeriesDetailView: View {
                         accessibilityIdentifier: "character-rating-\(role.rawValue)-\(dimension.rawValue)",
                         focusBinding: $focusedInput,
                         inputFocus: .character(role: role.rawValue, dimension: dimension.rawValue),
+                        onNext: focusNextInput,
                     ) { value in
                         commitCharacterRating(value, for: role, dimension: dimension, personal: personal)
                     }
@@ -1083,17 +1073,6 @@ struct SeriesDetailView: View {
         } else {
             focusedInput = nil
         }
-    }
-
-    private func focusPreviousInput() {
-        let order = inputFocusOrder
-        guard let current = focusedInput, let index = order.firstIndex(of: current), index > 0 else {
-            focusedInput = nil
-            return
-        }
-        let previous = order[index - 1]
-        if case .character(let role, _) = previous { expandedCharacterRoles.insert(role) }
-        focusedInput = previous
     }
 
     private var inputFocusOrder: [DetailInputFocus] {
@@ -2619,10 +2598,12 @@ private struct ReviewEditor: View {
     var usesDarkAppearance = false
     var focusBinding: FocusState<DetailInputFocus?>.Binding? = nil
     var inputFocus: DetailInputFocus? = nil
+    var onNext: (() -> Void)? = nil
     let onCommit: (String) -> Void
 
     @State private var isFocused = false
     @State private var isEditing = false
+    @State private var contentHeight: CGFloat = 0
 
     var body: some View {
         ReviewTextView(
@@ -2632,6 +2613,8 @@ private struct ReviewEditor: View {
             accessibilityIdentifier: accessibilityIdentifier,
             focusBinding: focusBinding,
             inputFocus: inputFocus,
+            onNext: onNext,
+            contentHeight: $contentHeight,
             onEditingChanged: { editing in
                 isEditing = editing
             },
@@ -2671,6 +2654,8 @@ private struct ReviewTextView: UIViewRepresentable {
     let accessibilityIdentifier: String
     let focusBinding: FocusState<DetailInputFocus?>.Binding?
     let inputFocus: DetailInputFocus?
+    let onNext: (() -> Void)?
+    @Binding var contentHeight: CGFloat
     let onEditingChanged: (Bool) -> Void
     let onCommit: (String) -> Void
 
@@ -2687,7 +2672,7 @@ private struct ReviewTextView: UIViewRepresentable {
         textView.backgroundColor = .clear
         textView.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         textView.textContainer.lineFragmentPadding = 0
-        textView.isScrollEnabled = true
+        textView.isScrollEnabled = false
         textView.alwaysBounceVertical = false
         textView.keyboardDismissMode = .interactive
         textView.keyboardAppearance = usesDarkAppearance ? .dark : .default
@@ -2714,9 +2699,12 @@ private struct ReviewTextView: UIViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
         guard let width = proposal.width else { return nil }
+        let measuredHeight = contentHeight > 0
+            ? contentHeight
+            : uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         let lineHeight = uiView.font?.lineHeight ?? 20
-        let height = lineHeight * 5 + uiView.textContainerInset.top + uiView.textContainerInset.bottom
-        return CGSize(width: width, height: height)
+        let minimumHeight = lineHeight * 5 + uiView.textContainerInset.top + uiView.textContainerInset.bottom
+        return CGSize(width: width, height: max(measuredHeight, minimumHeight))
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
@@ -2750,6 +2738,28 @@ private struct ReviewTextView: UIViewRepresentable {
             parent.focusBinding?.wrappedValue = parent.inputFocus
             parent.onEditingChanged(true)
             scrollCaretIntoView(textView, animated: true)
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            textView.invalidateIntrinsicContentSize()
+            let width = max(textView.bounds.width, 1)
+            parent.contentHeight = textView.sizeThatFits(
+                CGSize(width: width, height: .greatestFiniteMagnitude)
+            ).height
+            DispatchQueue.main.async { [weak self, weak textView] in
+                guard let self, let textView else { return }
+                self.scrollCaretIntoView(textView, animated: false)
+            }
+        }
+
+        func textView(
+            _ textView: UITextView,
+            shouldChangeTextIn range: NSRange,
+            replacementText text: String
+        ) -> Bool {
+            guard text == "\n", let onNext = parent.onNext else { return true }
+            onNext()
+            return false
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
@@ -2811,6 +2821,7 @@ private struct RatingScorePicker: View {
     var usesDarkAppearance = false
     var focusBinding: FocusState<DetailInputFocus?>.Binding?
     var inputFocus: DetailInputFocus?
+    var onNext: () -> Void
     @State private var draft = ""
     @FocusState private var isFocused: Bool
 
@@ -2821,6 +2832,7 @@ private struct RatingScorePicker: View {
         accessibilityIdentifier: String = "personal-rating-score",
         focusBinding: FocusState<DetailInputFocus?>.Binding? = nil,
         inputFocus: DetailInputFocus? = nil,
+        onNext: @escaping () -> Void = {},
         onCommit: @escaping (Double?) -> Void
     ) {
         self.title = title
@@ -2829,6 +2841,7 @@ private struct RatingScorePicker: View {
         self.accessibilityIdentifier = accessibilityIdentifier
         self.focusBinding = focusBinding
         self.inputFocus = inputFocus
+        self.onNext = onNext
         self.onCommit = onCommit
         self._draft = State(initialValue: initialRating.map { String(format: "%.1f", $0) } ?? "")
     }
@@ -2849,10 +2862,13 @@ private struct RatingScorePicker: View {
                 .multilineTextAlignment(.trailing)
                 .monospacedDigit()
                 .focused($isFocused)
-                .submitLabel(.done)
+                .submitLabel(.next)
                 .accessibilityIdentifier(inputAccessibilityIdentifier)
                 .frame(minWidth: 56, minHeight: AppLayout.minimumControlHeight)
-                .onSubmit(commitDraft)
+                .onSubmit {
+                    commitDraft()
+                    onNext()
+                }
 
             if !draft.isEmpty {
                 Button {
