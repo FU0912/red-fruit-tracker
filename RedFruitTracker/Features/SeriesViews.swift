@@ -752,9 +752,9 @@ struct SeriesDetailView: View {
                         initialText: personalRecord.review,
                         placeholder: "写下整部漫剧的感受",
                         usesDarkAppearance: true,
+                        accessibilityIdentifier: "personal-review-input",
                         focusBinding: $focusedInput,
                         inputFocus: .review,
-                        accessibilityIdentifier: "personal-review-input",
                         onCommit: { value in
                             commitPersonalReview(value, for: personalRecord)
                         }
@@ -1020,9 +1020,9 @@ struct SeriesDetailView: View {
                         title: dimension.title,
                         initialRating: roleRatings[dimension],
                         usesDarkAppearance: true,
+                        accessibilityIdentifier: "character-rating-\(role.rawValue)-\(dimension.rawValue)",
                         focusBinding: $focusedInput,
                         inputFocus: .character(role: role.rawValue, dimension: dimension.rawValue),
-                        accessibilityIdentifier: "character-rating-\(role.rawValue)-\(dimension.rawValue)"
                     ) { value in
                         commitCharacterRating(value, for: role, dimension: dimension, personal: personal)
                     }
