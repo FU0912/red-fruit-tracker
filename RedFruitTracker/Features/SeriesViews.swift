@@ -2818,7 +2818,7 @@ private struct RatingScorePicker: View {
         initialRating: Double?,
         usesDarkAppearance: Bool = false,
         accessibilityIdentifier: String = "personal-rating-score",
-        focusBinding: Binding<DetailInputFocus?>? = nil,
+        focusBinding: FocusState<DetailInputFocus?>.Binding? = nil,
         inputFocus: DetailInputFocus? = nil,
         onCommit: @escaping (Double?) -> Void
     ) {
