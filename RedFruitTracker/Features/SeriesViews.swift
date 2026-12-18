@@ -752,9 +752,9 @@ struct SeriesDetailView: View {
                         initialText: personalRecord.review,
                         placeholder: "写下整部漫剧的感受",
                         usesDarkAppearance: true,
-                        accessibilityIdentifier: "personal-review-input",
                         focusBinding: $focusedInput,
                         inputFocus: .review,
+                        accessibilityIdentifier: "personal-review-input",
                         onCommit: { value in
                             commitPersonalReview(value, for: personalRecord)
                         }
@@ -987,49 +987,7 @@ struct SeriesDetailView: View {
                 .foregroundStyle(.white.opacity(0.86))
 
             ForEach(CharacterRatingRole.allCases) { role in
-                let roleRatings = ratings[role]
-                DisclosureGroup(isExpanded: roleExpansionBinding(for: role)) {
-                    VStack(spacing: 8) {
-                        ForEach(CharacterRatingDimension.allCases) { dimension in
-                            RatingScorePicker(
-                                title: dimension.title,
-                                initialRating: ratings[role][dimension],
-                                usesDarkAppearance: true,
-                                focusBinding: $focusedInput,
-                                inputFocus: .character(role: role.rawValue, dimension: dimension.rawValue),
-                                accessibilityIdentifier: "character-rating-\(role.rawValue)-\(dimension.rawValue)"
-                            ) { value in
-                                commitCharacterRating(value, for: role, dimension: dimension, personal: personal)
-                            }
-                        }
-                    }
-                    .padding(.top, 6)
-                } label: {
-                    HStack(spacing: 8) {
-                        Text(role.title)
-                        Spacer(minLength: 8)
-                        if roleRatings.hasRatings {
-                            Label("已评", systemImage: "checkmark.circle.fill")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color.green.opacity(0.95))
-                                .accessibilityLabel("已对\(role.title)进行评分")
-                        }
-                    }
-                }
-                .tint(.white)
-                .foregroundStyle(.white)
-                .padding(12)
-                .background(
-                    (roleRatings.hasRatings ? DetailTheme.accent.opacity(0.22) : DetailTheme.cell),
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                )
-                .overlay {
-                    if roleRatings.hasRatings {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(DetailTheme.accent.opacity(0.65), lineWidth: 1)
-                    }
-                }
-                .accessibilityIdentifier("character-rating-role-\(role.rawValue)")
+                characterRoleRow(role: role, ratings: ratings, personal: personal)
             }
         }
     }
@@ -1047,6 +1005,49 @@ struct SeriesDetailView: View {
         personal.characterRatingsJSON = ratings.encodedJSON
         personal.updatedAt = .now
         savePersonalChanges()
+    }
+
+    private func characterRoleRow(
+        role: CharacterRatingRole,
+        ratings: CharacterRatings,
+        personal: PersonalRecord
+    ) -> some View {
+        let roleRatings = ratings[role]
+        return DisclosureGroup(isExpanded: roleExpansionBinding(for: role)) {
+            VStack(spacing: 8) {
+                ForEach(CharacterRatingDimension.allCases) { dimension in
+                    RatingScorePicker(
+                        title: dimension.title,
+                        initialRating: roleRatings[dimension],
+                        usesDarkAppearance: true,
+                        focusBinding: $focusedInput,
+                        inputFocus: .character(role: role.rawValue, dimension: dimension.rawValue),
+                        accessibilityIdentifier: "character-rating-\(role.rawValue)-\(dimension.rawValue)"
+                    ) { value in
+                        commitCharacterRating(value, for: role, dimension: dimension, personal: personal)
+                    }
+                }
+            }
+            .padding(.top, 6)
+        } label: {
+            HStack(spacing: 8) {
+                Text(role.title)
+                Spacer(minLength: 8)
+                if roleRatings.hasRatings {
+                    Label("已评", systemImage: "checkmark.circle.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.green.opacity(0.95))
+                }
+            }
+        }
+        .tint(.white)
+        .foregroundStyle(.white)
+        .padding(12)
+        .background(
+            roleRatings.hasRatings ? DetailTheme.accent.opacity(0.22) : DetailTheme.cell,
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
+        .accessibilityIdentifier("character-rating-role-\(role.rawValue)")
     }
 
     private func roleExpansionBinding(for role: CharacterRatingRole) -> Binding<Bool> {
