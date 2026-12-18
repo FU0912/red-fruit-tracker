@@ -751,8 +751,8 @@ struct SeriesDetailView: View {
                     ReviewEditor(
                         initialText: personalRecord.review,
                         placeholder: "写下整部漫剧的感受",
-                        usesDarkAppearance: true,
                         accessibilityIdentifier: "personal-review-input",
+                        usesDarkAppearance: true,
                         focusBinding: $focusedInput,
                         inputFocus: .review,
                         onCommit: { value in
