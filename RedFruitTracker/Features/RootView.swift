@@ -1596,6 +1596,7 @@ private actor CoverImageRequestStore {
     }
 }
 
+@MainActor
 private final class CoverImageLoader: ObservableObject {
     private static let maximumDisplayPixelSize = 768
     private static let cache: NSCache<NSString, UIImage> = {
@@ -1648,10 +1649,10 @@ private final class CoverImageLoader: ObservableObject {
             return
         }
 
-        diskReadTask = Task.detached(priority: .utility) { [weak self] in
+        diskReadTask = Task.detached(priority: .utility) {
             let cachedImage = CoverDiskCache.data(for: normalizedURLString).flatMap(Self.decodeImage)
             guard !Task.isCancelled else { return }
-            await MainActor.run {
+            await MainActor.run { [weak self] in
                 guard let self, self.loadedURL == normalizedURLString else { return }
                 self.diskReadTask = nil
                 if let cachedImage {
@@ -1666,10 +1667,10 @@ private final class CoverImageLoader: ObservableObject {
     }
 
     private func loadFromNetwork(_ url: URL, cacheKey: String) {
-        task = Task { [weak self] in
+        task = Task {
             let data = await CoverImageRequestStore.shared.data(for: url, key: cacheKey)
             let image = data.flatMap(Self.decodeImage)
-            await MainActor.run {
+            await MainActor.run { [weak self] in
                 guard let self, self.loadedURL == cacheKey else { return }
                 if let image {
                     Self.cacheImage(image, for: cacheKey)
@@ -1689,7 +1690,7 @@ private final class CoverImageLoader: ObservableObject {
         load(urlString: loadedURL, force: true)
     }
 
-    private static func decodeImage(_ data: Data) -> UIImage? {
+    nonisolated private static func decodeImage(_ data: Data) -> UIImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else {
             return UIImage(data: data)
