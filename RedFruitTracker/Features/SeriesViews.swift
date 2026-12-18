@@ -988,15 +988,7 @@ struct SeriesDetailView: View {
 
             ForEach(CharacterRatingRole.allCases) { role in
                 let roleRatings = ratings[role]
-                DisclosureGroup(
-                    isExpanded: Binding(
-                        get: { expandedCharacterRoles.contains(role.rawValue) },
-                        set: { isExpanded in
-                            if isExpanded { expandedCharacterRoles.insert(role.rawValue) }
-                            else { expandedCharacterRoles.remove(role.rawValue) }
-                        }
-                    )
-                ) {
+                DisclosureGroup(isExpanded: roleExpansionBinding(for: role)) {
                     VStack(spacing: 8) {
                         ForEach(CharacterRatingDimension.allCases) { dimension in
                             RatingScorePicker(
@@ -1055,6 +1047,16 @@ struct SeriesDetailView: View {
         personal.characterRatingsJSON = ratings.encodedJSON
         personal.updatedAt = .now
         savePersonalChanges()
+    }
+
+    private func roleExpansionBinding(for role: CharacterRatingRole) -> Binding<Bool> {
+        Binding(
+            get: { expandedCharacterRoles.contains(role.rawValue) },
+            set: { isExpanded in
+                if isExpanded { expandedCharacterRoles.insert(role.rawValue) }
+                else { expandedCharacterRoles.remove(role.rawValue) }
+            }
+        )
     }
 
     private func commitPersonalReview(_ value: String, for personal: PersonalRecord) {
@@ -2614,7 +2616,7 @@ private struct ReviewEditor: View {
     let placeholder: String
     let accessibilityIdentifier: String
     var usesDarkAppearance = false
-    var focusBinding: Binding<DetailInputFocus?>? = nil
+    var focusBinding: FocusState<DetailInputFocus?>.Binding? = nil
     var inputFocus: DetailInputFocus? = nil
     let onCommit: (String) -> Void
 
@@ -2666,7 +2668,7 @@ private struct ReviewTextView: UIViewRepresentable {
     @Binding var isFocused: Bool
     let usesDarkAppearance: Bool
     let accessibilityIdentifier: String
-    let focusBinding: Binding<DetailInputFocus?>?
+    let focusBinding: FocusState<DetailInputFocus?>.Binding?
     let inputFocus: DetailInputFocus?
     let onEditingChanged: (Bool) -> Void
     let onCommit: (String) -> Void
@@ -2806,7 +2808,7 @@ private struct RatingScorePicker: View {
     let onCommit: (Double?) -> Void
     let accessibilityIdentifier: String
     var usesDarkAppearance = false
-    var focusBinding: Binding<DetailInputFocus?>?
+    var focusBinding: FocusState<DetailInputFocus?>.Binding?
     var inputFocus: DetailInputFocus?
     @State private var draft = ""
     @FocusState private var isFocused: Bool
