@@ -11,13 +11,12 @@ private struct ManualBackupFileDocument: FileDocument {
 
     private enum Source {
         case data(Data)
-        case library(ModelContainer, Date)
     }
 
     private let source: Source
 
-    init(modelContainer: ModelContainer, exportedAt: Date) {
-        source = .library(modelContainer, exportedAt)
+    init(data: Data) {
+        source = .data(data)
     }
 
     init(configuration: ReadConfiguration) throws {
@@ -32,12 +31,15 @@ private struct ManualBackupFileDocument: FileDocument {
         switch source {
         case .data(let contents):
             data = contents
-        case .library(let modelContainer, let exportedAt):
-            let context = ModelContext(modelContainer)
-            let archive = try LibraryBackupArchive.export(from: context, exportedAt: exportedAt)
-            data = try PortableBackupArchive.encodedData(from: archive)
         }
         return FileWrapper(regularFileWithContents: data)
+    }
+}
+
+@ModelActor
+actor LibraryBackupSnapshotActor {
+    func export(exportedAt: Date = .now) throws -> LibraryBackupArchive {
+        try LibraryBackupArchive.export(from: modelContext, exportedAt: exportedAt)
     }
 }
 
@@ -94,6 +96,7 @@ struct RootView: View {
                 requestedSeriesID: $requestedSeriesOpenID,
                 pendingShareURL: pendingShareURL,
                 onAdd: { isShowingAdd = true },
+                onQuickPaste: importPastedShare,
                 onPasteShare: importPastedShare,
                 onExportBackup: exportBackup,
                 onImportBackup: { isImportingBackup = true }
@@ -264,10 +267,12 @@ struct RootView: View {
                 await Task.yield()
                 if modelContext.hasChanges { try modelContext.save() }
                 let exportedAt = Date.now
-                backupExportDocument = ManualBackupFileDocument(
-                    modelContainer: modelContext.container,
-                    exportedAt: exportedAt
-                )
+                let snapshotter = LibraryBackupSnapshotActor(modelContainer: modelContext.container)
+                let archive = try await snapshotter.export(exportedAt: exportedAt)
+                let data = try await Task.detached(priority: .userInitiated) {
+                    try PortableBackupArchive.encodedData(from: archive)
+                }.value
+                backupExportDocument = ManualBackupFileDocument(data: data)
                 backupExportFilename = "漫剧记录备份_\(BackupDestination.timestamp(exportedAt, calendar: .autoupdatingCurrent))"
                 pendingManualBackupTimestamp = exportedAt
                 isExportingBackup = true
@@ -546,6 +551,7 @@ private struct LibraryView: View {
 
     let pendingShareURL: URL?
     let onAdd: () -> Void
+    let onQuickPaste: ([String]) -> Void
     let onPasteShare: ([String]) -> Void
     let onExportBackup: () -> Void
     let onImportBackup: () -> Void
@@ -686,23 +692,7 @@ private struct LibraryView: View {
                         hasSeries: !visibleSeries.isEmpty
                     )
                     if !visibleSeries.isEmpty {
-                        Button(action: onAdd) {
-                            Image(systemName: "plus")
-                            .font(.title2.weight(.medium))
-                            .foregroundStyle(Color.accentColor)
-                            .frame(width: 54, height: 54)
-                            .background(.regularMaterial, in: Circle())
-                            .overlay {
-                                Circle()
-                                    .stroke(Color.accentColor.opacity(0.35), lineWidth: 1)
-                            }
-                            .clipShape(Circle())
-                            .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
-                            .contentShape(Circle())
-                        }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("添加作品")
-                            .accessibilityIdentifier("add-series-button")
+                        QuickPasteAddButton(onPaste: onQuickPaste, onLongPress: onAdd)
                     }
                 }
                 .padding(.trailing, 18)
@@ -1201,6 +1191,42 @@ private struct LibraryScrollObserver: UIViewRepresentable {
     }
 }
 
+private struct QuickPasteAddButton: View {
+    let onPaste: ([String]) -> Void
+    let onLongPress: () -> Void
+    @State private var suppressNextPaste = false
+
+    var body: some View {
+        PasteButton(payloadType: String.self, onPaste: { strings in
+            if suppressNextPaste {
+                suppressNextPaste = false
+            } else {
+                onPaste(strings)
+            }
+        })
+        .labelStyle(.iconOnly)
+        .font(.title2.weight(.medium))
+        .foregroundStyle(Color.accentColor)
+        .frame(width: 54, height: 54)
+        .background(.regularMaterial, in: Circle())
+        .overlay {
+            Circle().stroke(Color.accentColor.opacity(0.35), lineWidth: 1)
+        }
+        .clipShape(Circle())
+        .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+        .contentShape(Circle())
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.45, maximumDistance: 18)
+                .onEnded { _ in
+                    suppressNextPaste = true
+                    onLongPress()
+                }
+        )
+        .accessibilityLabel("从剪贴板添加作品，长按手动添加")
+        .accessibilityIdentifier("add-series-button")
+    }
+}
+
 private struct LibraryEmptyState: View {
     let isSearching: Bool
     let onPasteShare: ([String]) -> Void
@@ -1541,6 +1567,35 @@ struct TagFlowLayout: Layout {
     }
 }
 
+private actor CoverImageRequestStore {
+    static let shared = CoverImageRequestStore()
+    private var requests: [String: Task<Data?, Never>] = [:]
+
+    func data(for url: URL, key: String) async -> Data? {
+        if let cached = CoverDiskCache.data(for: key) { return cached }
+        if let request = requests[key] { return await request.value }
+        let request = Task<Data?, Never> {
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 6
+            request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+            request.setValue("image/jpeg,image/png,image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
+            request.setValue("https://hongguoduanju.com/", forHTTPHeaderField: "Referer")
+            request.setValue("zh-CN,zh;q=0.9,en;q=0.7", forHTTPHeaderField: "Accept-Language")
+            guard let (data, response) = try? await URLSession.shared.data(for: request),
+                  let httpResponse = response as? HTTPURLResponse,
+                  200..<400 ~= httpResponse.statusCode,
+                  data.count <= 12_000_000,
+                  CGImageSourceCreateWithData(data as CFData, nil) != nil else { return nil }
+            CoverDiskCache.save(data, for: key)
+            return data
+        }
+        requests[key] = request
+        let data = await request.value
+        requests[key] = nil
+        return data
+    }
+}
+
 private final class CoverImageLoader: ObservableObject {
     private static let maximumDisplayPixelSize = 768
     private static let cache: NSCache<NSString, UIImage> = {
@@ -1553,7 +1608,7 @@ private final class CoverImageLoader: ObservableObject {
     @Published private(set) var image: UIImage?
     @Published private(set) var isLoading = false
     @Published private(set) var hasFailed = false
-    private var task: URLSessionDataTask?
+    private var task: Task<Void, Never>?
     private var diskReadTask: Task<Void, Never>?
     private var loadedURL: String?
 
@@ -1611,41 +1666,25 @@ private final class CoverImageLoader: ObservableObject {
     }
 
     private func loadFromNetwork(_ url: URL, cacheKey: String) {
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 20
-        request.setValue(
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
-            forHTTPHeaderField: "User-Agent"
-        )
-        request.setValue("image/jpeg,image/png,image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
-        request.setValue("https://hongguoduanju.com/", forHTTPHeaderField: "Referer")
-        request.setValue("zh-CN,zh;q=0.9,en;q=0.7", forHTTPHeaderField: "Accept-Language")
-
-        task = URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
-            guard let data,
-                  let httpResponse = response as? HTTPURLResponse,
-                  200..<400 ~= httpResponse.statusCode,
-                  let image = Self.decodeImage(data) else {
-                DispatchQueue.main.async {
-                    guard let self, self.loadedURL == cacheKey else { return }
+        task = Task { [weak self] in
+            let data = await CoverImageRequestStore.shared.data(for: url, key: cacheKey)
+            let image = data.flatMap(Self.decodeImage)
+            await MainActor.run {
+                guard let self, self.loadedURL == cacheKey else { return }
+                if let image {
+                    Self.cacheImage(image, for: cacheKey)
+                    self.image = image
+                    self.isLoading = false
+                    self.hasFailed = false
+                } else {
                     self.image = nil
                     self.isLoading = false
                     self.hasFailed = true
                 }
-                return
-            }
-
-            Self.cacheImage(image, for: cacheKey)
-            CoverDiskCache.save(data, for: cacheKey)
-            DispatchQueue.main.async {
-                guard let self, self.loadedURL == cacheKey else { return }
-                self.image = image
-                self.isLoading = false
+                self.task = nil
             }
         }
-        task?.resume()
     }
-
     func retry() {
         load(urlString: loadedURL, force: true)
     }
