@@ -1,4 +1,5 @@
 import Foundation
+import Foundation
 import Charts
 import ImageIO
 import SwiftData
@@ -74,9 +75,9 @@ struct RootView: View {
     @State private var fileBackupFeedback: String?
     @State private var isCreatingBackup = false
     @State private var isExportingBackup = false
-    @State private var backupExportDocument: ManualBackupFileDocument?
     @State private var backupExportFilename = "漫剧记录备份"
     @State private var pendingManualBackupTimestamp: Date?
+    @State private var pendingManualBackupPlaceholderURL: URL?
     @State private var isImportingBackup = false
     @State private var backupSuccessMessage: String?
     @State private var backupSuccessTask: Task<Void, Never>?
@@ -222,13 +223,14 @@ struct RootView: View {
                 }
             }
         }
-        .fileExporter(
-            isPresented: $isExportingBackup,
-            document: backupExportDocument,
-            contentType: .redFruitPortableBackup,
-            defaultFilename: backupExportFilename,
-            onCompletion: finishManualBackupExport
-        )
+        .sheet(isPresented: $isExportingBackup) {
+            if let pendingManualBackupPlaceholderURL {
+                BackupExportDocumentPicker(fileURL: pendingManualBackupPlaceholderURL) { result in
+                    isExportingBackup = false
+                    writeManualBackup(result)
+                }
+            }
+        }
         .metadataRefreshAlert(metadataRefresh.report, isPresented: Binding(
             get: { metadataRefresh.report != nil && scenePhase == .active },
             set: { if !$0 { metadataRefresh.dismissReport() } }
@@ -260,25 +262,18 @@ struct RootView: View {
     @MainActor
     private func exportBackup() {
         guard !isCreatingBackup, !isExportingBackup else { return }
-        isCreatingBackup = true
-        Task { @MainActor in
-            defer { isCreatingBackup = false }
-            do {
-                await Task.yield()
-                if modelContext.hasChanges { try modelContext.save() }
-                let exportedAt = Date.now
-                let snapshotter = LibraryBackupSnapshotActor(modelContainer: modelContext.container)
-                let archive = try await snapshotter.export(exportedAt: exportedAt)
-                let data = try await Task.detached(priority: .userInitiated) {
-                    try PortableBackupArchive.encodedData(from: archive)
-                }.value
-                backupExportDocument = ManualBackupFileDocument(data: data)
-                backupExportFilename = "漫剧记录备份_\(BackupDestination.timestamp(exportedAt, calendar: .autoupdatingCurrent))"
-                pendingManualBackupTimestamp = exportedAt
-                isExportingBackup = true
-            } catch {
-                fileBackupFeedback = "导出失败。\(error.localizedDescription)"
-            }
+        do {
+            let exportedAt = Date.now
+            backupExportFilename = "漫剧记录备份_\(BackupDestination.timestamp(exportedAt, calendar: .autoupdatingCurrent))"
+            let placeholder = FileManager.default.temporaryDirectory
+                .appendingPathComponent(backupExportFilename)
+                .appendingPathExtension("rftbackup")
+            try Data().write(to: placeholder, options: .atomic)
+            pendingManualBackupPlaceholderURL = placeholder
+            pendingManualBackupTimestamp = exportedAt
+            isExportingBackup = true
+        } catch {
+            fileBackupFeedback = "导出失败。\(error.localizedDescription)"
         }
     }
 
@@ -297,22 +292,50 @@ struct RootView: View {
     }
 
     @MainActor
-    private func finishManualBackupExport(_ result: Result<URL, Error>) {
-        defer {
-            backupExportDocument = nil
-            pendingManualBackupTimestamp = nil
+    private func writeManualBackup(_ result: Result<URL, Error>) {
+        let placeholder = pendingManualBackupPlaceholderURL
+        let exportedAt = pendingManualBackupTimestamp
+        pendingManualBackupPlaceholderURL = nil
+        pendingManualBackupTimestamp = nil
+
+        guard case .success(let destination) = result else {
+            if case .failure(let error) = result,
+               (error as? CocoaError)?.code != .userCancelled {
+                fileBackupFeedback = "导出失败。\(error.localizedDescription)"
+            }
+            cleanupBackupPlaceholder(placeholder)
+            return
         }
 
-        switch result {
-        case .success:
-            if let pendingManualBackupTimestamp {
-                lastFileBackupTimestamp = pendingManualBackupTimestamp.timeIntervalSince1970
+        isCreatingBackup = true
+        Task { @MainActor in
+            defer {
+                isCreatingBackup = false
+                cleanupBackupPlaceholder(placeholder)
             }
-            showBackupSuccessToast("备份成功")
-        case .failure(let error):
-            guard (error as? CocoaError)?.code != .userCancelled else { return }
-            fileBackupFeedback = "导出失败。\(error.localizedDescription)"
+            do {
+                if modelContext.hasChanges { try modelContext.save() }
+                let snapshotter = LibraryBackupSnapshotActor(modelContainer: modelContext.container)
+                let archive = try await snapshotter.export(exportedAt: exportedAt ?? .now)
+                let data = try await Task.detached(priority: .userInitiated) {
+                    try PortableBackupArchive.encodedData(from: archive)
+                }.value
+                let didAccess = destination.startAccessingSecurityScopedResource()
+                defer { if didAccess { destination.stopAccessingSecurityScopedResource() } }
+                try data.write(to: destination, options: .atomic)
+                if let exportedAt {
+                    lastFileBackupTimestamp = exportedAt.timeIntervalSince1970
+                }
+                showBackupSuccessToast("备份成功")
+            } catch {
+                fileBackupFeedback = "导出失败。\(error.localizedDescription)"
+            }
         }
+    }
+
+    private func cleanupBackupPlaceholder(_ url: URL?) {
+        guard let url else { return }
+        try? FileManager.default.removeItem(at: url)
     }
 
     @MainActor
