@@ -119,7 +119,7 @@ final class RedFruitTrackerUITests: XCTestCase {
         XCTAssertTrue(tabBar.waitForExistence(timeout: 5))
         XCTAssertLessThanOrEqual(floatingAdd.frame.maxY, tabBar.frame.minY + 4)
 
-        floatingAdd.tap()
+        floatingAdd.press(forDuration: 0.7)
         XCTAssertTrue(app.navigationBars["添加作品"].waitForExistence(timeout: 5))
         app.navigationBars["添加作品"].buttons["取消"].tap()
         XCTAssertTrue(cardButton.waitForExistence(timeout: 5))

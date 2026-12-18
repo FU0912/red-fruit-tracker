@@ -47,6 +47,16 @@ enum LibrarySearch {
     static func matches(title: String, tags: String, intro: String, query: String) -> Bool {
         let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty else { return true }
+        if keyword.hasPrefix("#") {
+            let requestedTags = keyword
+                .split { $0 == "#" || $0 == " " || $0 == "　" || $0 == "," || $0 == "，" }
+                .map(String.init)
+                .filter { !$0.isEmpty }
+            let availableTags = tagValues(tags)
+            return !requestedTags.isEmpty && requestedTags.allSatisfy { requested in
+                availableTags.contains { $0.localizedCaseInsensitiveCompare(requested) == .orderedSame }
+            }
+        }
         return title.localizedCaseInsensitiveContains(keyword)
             || intro.localizedCaseInsensitiveContains(keyword)
             || tags.localizedCaseInsensitiveContains(keyword)

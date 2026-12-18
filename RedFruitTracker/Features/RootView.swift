@@ -1215,7 +1215,7 @@ private struct QuickPasteAddButton: View {
         .clipShape(Circle())
         .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
         .contentShape(Circle())
-        .simultaneousGesture(
+        .highPriorityGesture(
             LongPressGesture(minimumDuration: 0.45, maximumDistance: 18)
                 .onEnded { _ in
                     suppressNextPaste = true

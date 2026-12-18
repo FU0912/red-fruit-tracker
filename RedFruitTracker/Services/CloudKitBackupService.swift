@@ -563,8 +563,8 @@ struct LibraryBackupArchive: Codable, Equatable, Sendable {
             let record = existingPersonal[value.sourceSeriesID] ?? PersonalRecord(sourceSeriesID: value.sourceSeriesID)
             record.currentSeasonNumber = value.currentSeasonNumber
             record.currentEpisodeNumber = value.currentEpisodeNumber
-            record.myRating = value.myRating
-            record.characterRatingsJSON = value.characterRatingsJSON
+            record.myRating = value.myRating ?? record.myRating
+            record.characterRatingsJSON = value.characterRatingsJSON ?? record.characterRatingsJSON
             record.review = value.review
             record.localShelfState = value.localShelfState
             record.followsUpdates = value.followsUpdates
