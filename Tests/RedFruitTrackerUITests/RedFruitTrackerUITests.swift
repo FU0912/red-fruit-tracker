@@ -171,7 +171,7 @@ final class RedFruitTrackerUITests: XCTestCase {
         XCTAssertTrue(app.textFields["personal-rating-input"].exists)
         XCTAssertFalse(app.sliders.firstMatch.exists)
         XCTAssertFalse(app.staticTexts["选集"].exists)
-        XCTAssertFalse(app.staticTexts["第1季"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["detail-season-selector"].exists)
         XCTAssertFalse(app.staticTexts["已看 1 / 共189集"].exists)
         XCTAssertTrue(app.descendants(matching: .any)["official-rating"].exists)
         let officialHeat = app.descendants(matching: .any)["official-heat"].firstMatch
