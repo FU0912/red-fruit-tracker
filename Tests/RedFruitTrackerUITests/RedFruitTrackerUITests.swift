@@ -283,7 +283,7 @@ final class RedFruitTrackerUITests: XCTestCase {
         let addButton = app.buttons["add-series-button"]
         XCTAssertTrue(addButton.waitForExistence(timeout: 5))
 
-        addButton.tap()
+        addButton.press(forDuration: 0.7)
         XCTAssertTrue(app.navigationBars["添加作品"].waitForExistence(timeout: 5))
         app.buttons["取消"].tap()
         XCTAssertFalse(app.navigationBars["添加作品"].waitForExistence(timeout: 1))
