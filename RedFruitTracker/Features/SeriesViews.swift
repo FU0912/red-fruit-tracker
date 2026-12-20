@@ -6,12 +6,6 @@ import SwiftData
 import SwiftUI
 import UIKit
 
-private enum DetailInputFocus: Hashable {
-    case workRating
-    case character(role: String, dimension: String)
-    case review
-}
-
 struct SeriesDetailView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.openURL) private var openURL
@@ -36,7 +30,6 @@ struct SeriesDetailView: View {
     @State private var personalSaveError: String?
     @State private var pendingBrowserFallbackURL: URL?
     @State private var isShowingSeriesEdit = false
-    @FocusState private var focusedInput: DetailInputFocus?
     @State private var expandedCharacterRoles = Set<String>()
     @State private var isShowingRelatedSeriesAdd = false
     @State private var isRefreshingSeries = false
@@ -728,10 +721,7 @@ struct SeriesDetailView: View {
 
                     RatingScorePicker(
                         initialRating: personalRecord.myRating,
-                        usesDarkAppearance: true,
-                        focusBinding: $focusedInput,
-                        inputFocus: .workRating,
-                        onNext: focusNextInput
+                        usesDarkAppearance: true
                     ) { value in
                         commitPersonalRating(value, for: personalRecord)
                     }
@@ -741,9 +731,6 @@ struct SeriesDetailView: View {
                         placeholder: "写下整部漫剧的感受",
                         accessibilityIdentifier: "personal-review-input",
                         usesDarkAppearance: true,
-                        focusBinding: $focusedInput,
-                        inputFocus: .review,
-                        onNext: focusNextInput,
                         onCommit: { value in
                             commitPersonalReview(value, for: personalRecord)
                         }
@@ -1010,9 +997,6 @@ struct SeriesDetailView: View {
                         initialRating: roleRatings[dimension],
                         usesDarkAppearance: true,
                         accessibilityIdentifier: "character-rating-\(role.rawValue)-\(dimension.rawValue)",
-                        focusBinding: $focusedInput,
-                        inputFocus: .character(role: role.rawValue, dimension: dimension.rawValue),
-                        onNext: focusNextInput,
                     ) { value in
                         commitCharacterRating(value, for: role, dimension: dimension, personal: personal)
                     }
@@ -1058,31 +1042,6 @@ struct SeriesDetailView: View {
 
     private func flushPersonalChanges() {
         if modelContext.hasChanges { savePersonalChanges() }
-    }
-
-    private func focusNextInput() {
-        let order = inputFocusOrder
-        guard let current = focusedInput, let index = order.firstIndex(of: current) else {
-            focusedInput = order.first
-            return
-        }
-        if index + 1 < order.count {
-            let next = order[index + 1]
-            if case .character(let role, _) = next { expandedCharacterRoles.insert(role) }
-            focusedInput = next
-        } else {
-            focusedInput = nil
-        }
-    }
-
-    private var inputFocusOrder: [DetailInputFocus] {
-        [.workRating]
-            + CharacterRatingRole.allCases.flatMap { role in
-                CharacterRatingDimension.allCases.map {
-                    .character(role: role.rawValue, dimension: $0.rawValue)
-                }
-            }
-            + [.review]
     }
 
     private func savePersonalChanges() {
@@ -2596,9 +2555,6 @@ private struct ReviewEditor: View {
     let placeholder: String
     let accessibilityIdentifier: String
     var usesDarkAppearance = false
-    var focusBinding: FocusState<DetailInputFocus?>.Binding? = nil
-    var inputFocus: DetailInputFocus? = nil
-    var onNext: (() -> Void)? = nil
     let onCommit: (String) -> Void
 
     @State private var isFocused = false
@@ -2611,9 +2567,6 @@ private struct ReviewEditor: View {
             isFocused: $isFocused,
             usesDarkAppearance: usesDarkAppearance,
             accessibilityIdentifier: accessibilityIdentifier,
-            focusBinding: focusBinding,
-            inputFocus: inputFocus,
-            onNext: onNext,
             contentHeight: $contentHeight,
             onEditingChanged: { editing in
                 isEditing = editing
@@ -2637,13 +2590,6 @@ private struct ReviewEditor: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(usesDarkAppearance ? Color.white.opacity(0.28) : Color(uiColor: .separator), lineWidth: 0.5)
         }
-        .onChange(of: focusBinding?.wrappedValue) { _, value in
-            if value == inputFocus {
-                isFocused = true
-            } else if value != nil {
-                isFocused = false
-            }
-        }
     }
 }
 
@@ -2652,9 +2598,6 @@ private struct ReviewTextView: UIViewRepresentable {
     @Binding var isFocused: Bool
     let usesDarkAppearance: Bool
     let accessibilityIdentifier: String
-    let focusBinding: FocusState<DetailInputFocus?>.Binding?
-    let inputFocus: DetailInputFocus?
-    let onNext: (() -> Void)?
     @Binding var contentHeight: CGFloat
     let onEditingChanged: (Bool) -> Void
     let onCommit: (String) -> Void
@@ -2676,6 +2619,10 @@ private struct ReviewTextView: UIViewRepresentable {
         textView.alwaysBounceVertical = false
         textView.keyboardDismissMode = .interactive
         textView.keyboardAppearance = usesDarkAppearance ? .dark : .default
+        // Keep the system Return key in its normal newline mode for the review.
+        textView.keyboardType = .default
+        textView.returnKeyType = .default
+        textView.enablesReturnKeyAutomatically = false
         textView.accessibilityIdentifier = accessibilityIdentifier
         context.coordinator.textView = textView
         return textView
@@ -2713,6 +2660,7 @@ private struct ReviewTextView: UIViewRepresentable {
         var lastCommittedText: String
         private var keyboardObserver: NSObjectProtocol?
         private var keyboardFrameInScreen: CGRect?
+        private var hasScheduledCaretScroll = false
 
         init(_ parent: ReviewTextView) {
             self.parent = parent
@@ -2725,7 +2673,7 @@ private struct ReviewTextView: UIViewRepresentable {
             ) { [weak self] notification in
                 guard let self, let textView = self.textView, textView.isFirstResponder else { return }
                 self.keyboardFrameInScreen = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
-                self.scrollCaretIntoView(textView, animated: true)
+                self.scheduleCaretScroll(textView, animated: true)
             }
         }
 
@@ -2735,7 +2683,6 @@ private struct ReviewTextView: UIViewRepresentable {
 
         func textViewDidBeginEditing(_ textView: UITextView) {
             parent.isFocused = true
-            parent.focusBinding?.wrappedValue = parent.inputFocus
             parent.onEditingChanged(true)
             scrollCaretIntoView(textView, animated: true)
         }
@@ -2743,13 +2690,13 @@ private struct ReviewTextView: UIViewRepresentable {
         func textViewDidChange(_ textView: UITextView) {
             textView.invalidateIntrinsicContentSize()
             let width = max(textView.bounds.width, 1)
-            parent.contentHeight = textView.sizeThatFits(
+            let measuredHeight = textView.sizeThatFits(
                 CGSize(width: width, height: .greatestFiniteMagnitude)
             ).height
-            DispatchQueue.main.async { [weak self, weak textView] in
-                guard let self, let textView else { return }
-                self.scrollCaretIntoView(textView, animated: false)
+            if abs(parent.contentHeight - measuredHeight) > 0.5 {
+                parent.contentHeight = measuredHeight
             }
+            scheduleCaretScroll(textView, animated: false)
         }
 
         func textView(
@@ -2757,16 +2704,11 @@ private struct ReviewTextView: UIViewRepresentable {
             shouldChangeTextIn range: NSRange,
             replacementText text: String
         ) -> Bool {
-            guard text == "\n", let onNext = parent.onNext else { return true }
-            onNext()
-            return false
+            return true
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
             parent.isFocused = false
-            if parent.focusBinding?.wrappedValue == parent.inputFocus {
-                parent.focusBinding?.wrappedValue = nil
-            }
             parent.onEditingChanged(false)
             lastCommittedText = textView.text
             parent.onCommit(textView.text)
@@ -2774,7 +2716,18 @@ private struct ReviewTextView: UIViewRepresentable {
 
         func textViewDidChangeSelection(_ textView: UITextView) {
             guard textView.isFirstResponder else { return }
-            scrollCaretIntoView(textView, animated: false)
+            scheduleCaretScroll(textView, animated: false)
+        }
+
+        private func scheduleCaretScroll(_ textView: UITextView, animated: Bool) {
+            guard !hasScheduledCaretScroll else { return }
+            hasScheduledCaretScroll = true
+            DispatchQueue.main.async { [weak self, weak textView] in
+                guard let self else { return }
+                self.hasScheduledCaretScroll = false
+                guard let textView, textView.isFirstResponder else { return }
+                self.scrollCaretIntoView(textView, animated: animated)
+            }
         }
 
         private func scrollCaretIntoView(_ textView: UITextView, animated: Bool) {
@@ -2819,9 +2772,6 @@ private struct RatingScorePicker: View {
     let onCommit: (Double?) -> Void
     let accessibilityIdentifier: String
     var usesDarkAppearance = false
-    var focusBinding: FocusState<DetailInputFocus?>.Binding?
-    var inputFocus: DetailInputFocus?
-    var onNext: () -> Void
     @State private var draft = ""
     @FocusState private var isFocused: Bool
 
@@ -2830,18 +2780,12 @@ private struct RatingScorePicker: View {
         initialRating: Double?,
         usesDarkAppearance: Bool = false,
         accessibilityIdentifier: String = "personal-rating-score",
-        focusBinding: FocusState<DetailInputFocus?>.Binding? = nil,
-        inputFocus: DetailInputFocus? = nil,
-        onNext: @escaping () -> Void = {},
         onCommit: @escaping (Double?) -> Void
     ) {
         self.title = title
         self.initialRating = initialRating
         self.usesDarkAppearance = usesDarkAppearance
         self.accessibilityIdentifier = accessibilityIdentifier
-        self.focusBinding = focusBinding
-        self.inputFocus = inputFocus
-        self.onNext = onNext
         self.onCommit = onCommit
         self._draft = State(initialValue: initialRating.map { String(format: "%.1f", $0) } ?? "")
     }
@@ -2862,13 +2806,10 @@ private struct RatingScorePicker: View {
                 .multilineTextAlignment(.trailing)
                 .monospacedDigit()
                 .focused($isFocused)
-                .submitLabel(.next)
+                .submitLabel(.done)
                 .accessibilityIdentifier(inputAccessibilityIdentifier)
                 .frame(minWidth: 56, minHeight: AppLayout.minimumControlHeight)
-                .onSubmit {
-                    commitDraft()
-                    onNext()
-                }
+                .onSubmit(commitDraft)
 
             if !draft.isEmpty {
                 Button {
@@ -2897,12 +2838,7 @@ private struct RatingScorePicker: View {
             draft = value.map { String(format: "%.1f", $0) } ?? ""
         }
         .onChange(of: isFocused) { wasFocused, focused in
-            if focused { focusBinding?.wrappedValue = inputFocus }
-            else if focusBinding?.wrappedValue == inputFocus { focusBinding?.wrappedValue = nil }
             if wasFocused && !focused { commitDraft() }
-        }
-        .onChange(of: focusBinding?.wrappedValue) { _, value in
-            isFocused = value == inputFocus
         }
     }
 

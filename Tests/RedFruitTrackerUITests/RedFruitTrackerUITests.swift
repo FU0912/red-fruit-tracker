@@ -169,6 +169,7 @@ final class RedFruitTrackerUITests: XCTestCase {
         let personalRating = app.descendants(matching: .any)["personal-rating-score"].firstMatch
         XCTAssertTrue(personalRating.exists)
         XCTAssertTrue(app.textFields["personal-rating-input"].exists)
+        XCTAssertFalse(app.buttons["detail-keyboard-next"].exists)
         XCTAssertFalse(app.sliders.firstMatch.exists)
         XCTAssertFalse(app.staticTexts["选集"].exists)
         XCTAssertTrue(app.descendants(matching: .any)["detail-season-selector"].exists)
@@ -389,6 +390,10 @@ final class RedFruitTrackerUITests: XCTestCase {
         let review = app.textViews["personal-review-input"]
         XCTAssertTrue(review.waitForExistence(timeout: 5))
         XCTAssertGreaterThanOrEqual(review.frame.height, 100)
+
+        review.tap()
+        review.typeText("第一行\n第二行")
+        XCTAssertTrue((review.value as? String)?.contains("第一行\n第二行") == true)
     }
 
     private func upcomingFifthDay() -> Date {

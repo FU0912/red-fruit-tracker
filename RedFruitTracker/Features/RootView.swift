@@ -567,35 +567,45 @@ private struct LibraryView: View {
     // The quick-scroll controls observe this object, keeping swipe updates out of the full shelf body.
     @State private var libraryScrollController = LibraryScrollController()
 
-    private var visibleSeries: [SeriesRecord] {
-        let personalBySeriesID = Dictionary(
+    private var personalReviewBySeriesID: [String: String] {
+        Dictionary(
             personalRecords.map { ($0.sourceSeriesID, $0.review) },
             uniquingKeysWith: { first, _ in first }
         )
-        return series.filter {
-            LibrarySearch.matches(
-                title: $0.title,
-                tags: $0.tagsText,
-                intro: $0.intro,
-                review: personalBySeriesID[$0.sourceSeriesID] ?? "",
-                query: searchText,
-                scope: searchScope
-            )
-        }
     }
 
-    var body: some View {
-        let visibleSeries = visibleSeries
-        let isSearching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let verifiedSeasonCounts = seasons.reduce(into: [String: Int]()) { counts, season in
+    private var personalBySeriesID: [String: PersonalRecord] {
+        Dictionary(
+            personalRecords.map { ($0.sourceSeriesID, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+    }
+
+    private var verifiedSeasonCountsBySeriesID: [String: Int] {
+        seasons.reduce(into: [String: Int]()) { counts, season in
             if season.isUnverifiedSeason != true {
                 counts[season.sourceSeriesID, default: 0] += 1
             }
         }
-        let personalBySeries = Dictionary(
-            personalRecords.map { ($0.sourceSeriesID, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
+    }
+
+    var body: some View {
+        // Build the lookup tables once per shelf render. Rebuilding them from inside
+        // every card made a large library do repeated O(n) work during scrolling.
+        let reviewBySeriesID = self.personalReviewBySeriesID
+        let recordsBySeriesID = self.personalBySeriesID
+        let seasonCountsBySeriesID = self.verifiedSeasonCountsBySeriesID
+        let visibleSeries = series.filter {
+            LibrarySearch.matches(
+                title: $0.title,
+                tags: $0.tagsText,
+                intro: $0.intro,
+                review: reviewBySeriesID[$0.sourceSeriesID] ?? "",
+                query: searchText,
+                scope: searchScope
+            )
+        }
+        let isSearching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
         NavigationStack {
             ZStack(alignment: .topLeading) {
@@ -659,8 +669,8 @@ private struct LibraryView: View {
                         ForEach(visibleSeries) { item in
                             SeriesCard(
                                 series: item,
-                                seasonCount: verifiedSeasonCounts[item.sourceSeriesID] ?? 0,
-                                personal: personalBySeries[item.sourceSeriesID],
+                                seasonCount: seasonCountsBySeriesID[item.sourceSeriesID] ?? 0,
+                                personal: recordsBySeriesID[item.sourceSeriesID],
                                 accessibilityIdentifier: "series-card-\(item.sourceSeriesID)",
                                 onSelect: { selectedSeries = item }
                             )
@@ -1582,29 +1592,56 @@ struct TagFlowLayout: Layout {
 private actor CoverImageRequestStore {
     static let shared = CoverImageRequestStore()
     private var requests: [String: Task<Data?, Never>] = [:]
+    private let maximumConcurrentRequests = 6
+    private var activeRequests = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
 
     func data(for url: URL, key: String) async -> Data? {
         if let cached = CoverDiskCache.data(for: key) { return cached }
         if let request = requests[key] { return await request.value }
-        let request = Task<Data?, Never> {
-            var request = URLRequest(url: url)
-            request.timeoutInterval = 6
-            request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
-            request.setValue("image/jpeg,image/png,image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
-            request.setValue("https://hongguoduanju.com/", forHTTPHeaderField: "Referer")
-            request.setValue("zh-CN,zh;q=0.9,en;q=0.7", forHTTPHeaderField: "Accept-Language")
-            guard let (data, response) = try? await URLSession.shared.data(for: request),
-                  let httpResponse = response as? HTTPURLResponse,
-                  200..<400 ~= httpResponse.statusCode,
-                  data.count <= 12_000_000,
-                  CGImageSourceCreateWithData(data as CFData, nil) != nil else { return nil }
-            CoverDiskCache.save(data, for: key)
-            return data
-        }
+        let request = Task<Data?, Never> { await self.performRequest(for: url, key: key) }
         requests[key] = request
         let data = await request.value
         requests[key] = nil
         return data
+    }
+
+    private func performRequest(for url: URL, key: String) async -> Data? {
+        await acquire()
+        defer { release() }
+
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 6
+        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        request.setValue("image/jpeg,image/png,image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
+        request.setValue("https://hongguoduanju.com/", forHTTPHeaderField: "Referer")
+        request.setValue("zh-CN,zh;q=0.9,en;q=0.7", forHTTPHeaderField: "Accept-Language")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let httpResponse = response as? HTTPURLResponse,
+              200..<400 ~= httpResponse.statusCode,
+              data.count <= 12_000_000,
+              CGImageSourceCreateWithData(data as CFData, nil) != nil else { return nil }
+        CoverDiskCache.save(data, for: key)
+        return data
+    }
+
+    private func acquire() async {
+        await withCheckedContinuation { continuation in
+            if activeRequests < maximumConcurrentRequests {
+                activeRequests += 1
+                continuation.resume()
+            } else {
+                waiters.append(continuation)
+            }
+        }
+    }
+
+    private func release() {
+        if waiters.isEmpty {
+            activeRequests = max(0, activeRequests - 1)
+        } else {
+            waiters.removeFirst().resume()
+        }
     }
 }
 
@@ -1613,8 +1650,8 @@ private final class CoverImageLoader: ObservableObject {
     private static let maximumDisplayPixelSize = 768
     private static let cache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
-        cache.countLimit = 96
-        cache.totalCostLimit = 64 * 1024 * 1024
+        cache.countLimit = 256
+        cache.totalCostLimit = 128 * 1024 * 1024
         return cache
     }()
 
