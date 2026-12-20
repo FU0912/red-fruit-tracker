@@ -1205,47 +1205,42 @@ private struct LibraryScrollObserver: UIViewRepresentable {
 private struct QuickPasteAddButton: View {
     let onPaste: ([String]) -> Void
     let onLongPress: () -> Void
-    @State private var pressStartedAt: Date?
     @State private var didLongPress = false
 
     var body: some View {
-        Image(systemName: "plus")
-            .font(.title2.weight(.semibold))
-            .foregroundStyle(.white)
-            .frame(width: 54, height: 54)
-            .background(Color.accentColor, in: Circle())
-        .overlay {
-            Circle().stroke(Color.white.opacity(0.55), lineWidth: 1)
+        Button(action: handleTap) {
+            Image(systemName: "plus")
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 54, height: 54)
+                .background(Color.accentColor, in: Circle())
+                .overlay {
+                    Circle().stroke(Color.white.opacity(0.55), lineWidth: 1)
+                }
+                .shadow(color: .black.opacity(0.22), radius: 8, y: 3)
+                .contentShape(Circle())
         }
-        .shadow(color: .black.opacity(0.22), radius: 8, y: 3)
-        .contentShape(Circle())
-        .gesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { value in
-                    let started = pressStartedAt ?? .now
-                    if pressStartedAt == nil { pressStartedAt = started }
-                    guard !didLongPress, value.translation.width.magnitude < 18,
-                          value.translation.height.magnitude < 18,
-                          started.distance(to: .now) >= 0.45 else { return }
+        .buttonStyle(.plain)
+        .highPriorityGesture(
+            LongPressGesture(minimumDuration: 0.45, maximumDistance: 18)
+                .onEnded { _ in
                     didLongPress = true
                     onLongPress()
-                }
-                .onEnded { value in
-                    let started = pressStartedAt ?? .now
-                    let isTap = !didLongPress
-                        && started.distance(to: .now) < 0.45
-                        && value.translation.width.magnitude < 18
-                        && value.translation.height.magnitude < 18
-                    if isTap {
-                        let text = UIPasteboard.general.hasStrings ? UIPasteboard.general.string : UIPasteboard.general.url?.absoluteString
-                        onPaste(text.map { [$0] } ?? [])
-                    }
-                    pressStartedAt = nil
-                    didLongPress = false
                 }
         )
         .accessibilityLabel("从剪贴板添加作品，长按手动添加")
         .accessibilityIdentifier("add-series-button")
+    }
+
+    private func handleTap() {
+        guard !didLongPress else {
+            didLongPress = false
+            return
+        }
+        let text = UIPasteboard.general.hasStrings
+            ? UIPasteboard.general.string
+            : UIPasteboard.general.url?.absoluteString
+        onPaste(text.map { [$0] } ?? [])
     }
 }
 
