@@ -133,6 +133,7 @@ jobs:
               "-only-testing:RedFruitTrackerTests/LibraryModelTests/testOfficialSeasonDiscoveryDisplaysOneHundredVerifiedSeasons" \
               "-only-testing:RedFruitTrackerTests/LibraryModelTests/testPublicSeasonSearchFindsLaterSeasonsAfterHTTP444" \
               "-only-testing:RedFruitTrackerTests/LibraryModelTests/testLibraryBackupArchiveRoundTripsAllLocalRecords" \
+              "-only-testing:RedFruitTrackerTests/LibraryModelTests/testPortableBackupManifestRestoresMediaFromSiblingFolder" \
               | tee xcodebuild-test.log || test_status=$?
           elif [ "${{ inputs.startup_compat_only }}" = "true" ]; then
             xcodebuild test \
@@ -215,8 +216,10 @@ jobs:
           fi
           if ! grep -Fq '.fileExporter(' RedFruitTracker/Features/RootView.swift \
             || ! grep -Fq 'forOpeningContentTypes: [.redFruitPortableBackup, .json]' RedFruitTracker/Services/BackupDocumentPicker.swift \
-            || ! grep -Fq 'asCopy: true' RedFruitTracker/Services/BackupDocumentPicker.swift; then
-            echo "File-based backup requires the system save panel and document-picker restore."
+            || ! grep -Fq 'asCopy: asCopy' RedFruitTracker/Services/BackupDocumentPicker.swift \
+            || ! grep -Fq 'BackupDocumentPicker(asCopy: false)' RedFruitTracker/Features/RootView.swift \
+            || ! grep -Fq 'NSFileCoordinator' RedFruitTracker/Services/PortableBackupArchive.swift; then
+            echo "File-based backup requires a system save panel and in-place, coordinated portable backup restore."
             exit 1
           fi
 

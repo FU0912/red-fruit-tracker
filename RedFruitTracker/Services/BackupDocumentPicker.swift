@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct BackupDocumentPicker: UIViewControllerRepresentable {
     var allowsMultipleSelection = false
+    var asCopy = true
     let onResult: (Result<[URL], Error>) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -13,7 +14,7 @@ struct BackupDocumentPicker: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         let picker = UIDocumentPickerViewController(
             forOpeningContentTypes: [.redFruitPortableBackup, .json],
-            asCopy: true
+            asCopy: asCopy
         )
         picker.delegate = context.coordinator
         picker.allowsMultipleSelection = allowsMultipleSelection

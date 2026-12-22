@@ -213,7 +213,7 @@ struct RootView: View {
             NotificationCenter.default.post(name: .applyLibraryTagSearch, object: tag)
         }
         .sheet(isPresented: $isImportingBackup) {
-            BackupDocumentPicker { result in
+            BackupDocumentPicker(asCopy: false) { result in
                 Task { @MainActor in
                     isImportingBackup = false
                     importBackup(result.flatMap { urls in

@@ -119,7 +119,8 @@ enum PortableBackupArchive {
         if var series = object["series"] as? [[String: Any]] {
             for index in series.indices {
                 guard let marker = series[index]["relatedScreenshotData"] as? String,
-                      let key = key(fromMarker: marker), let data = media[key] else { continue }
+                      let key = key(fromMarker: marker) else { continue }
+                guard let data = media[key] else { throw Error.missingMedia }
                 series[index]["relatedScreenshotData"] = data.base64EncodedString()
             }
             object["series"] = series
@@ -131,7 +132,21 @@ enum PortableBackupArchive {
 
     private static func externalMedia(key: String, directory: URL) throws -> Data {
         let url = directory.appendingPathComponent(key, isDirectory: false)
-        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        var coordinatedData: Result<Data, Swift.Error>?
+        var coordinationError: NSError?
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        coordinator.coordinate(
+            readingItemAt: url,
+            options: .withoutChanges,
+            error: &coordinationError
+        ) { coordinatedURL in
+            coordinatedData = Result {
+                try Data(contentsOf: coordinatedURL, options: .mappedIfSafe)
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let coordinatedData else { throw Error.missingMedia }
+        let data = try coordinatedData.get()
         guard mediaKey(for: data) == key else { throw Error.missingMedia }
         return data
     }

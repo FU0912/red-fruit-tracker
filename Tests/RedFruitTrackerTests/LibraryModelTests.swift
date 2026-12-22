@@ -226,6 +226,56 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(RelatedScreenshotImage.attachments(from: portable.archive.series.first?.relatedScreenshotData), [originalMedia])
     }
 
+    func testPortableBackupManifestRestoresMediaFromSiblingFolder() throws {
+        let coverURL = "https://example.com/backup-cover.jpg"
+        let coverData = Data([0xFF, 0xD8, 0xFF, 0xD9])
+        let series = SeriesRecord(
+            sourceSeriesID: "portable-sidecar-series",
+            title: "带媒体的便携备份",
+            coverURL: coverURL,
+            relatedScreenshotData: Data([11, 22, 33, 44])
+        )
+        let baseArchive = LibraryBackupArchive(
+            exportedAt: Date(timeIntervalSince1970: 1_800_000_100),
+            series: [SeriesBackupRecord(series)],
+            seasons: [],
+            episodes: [],
+            personalRecords: [],
+            officialSnapshots: [],
+            importInboxItems: [],
+            updateNotifications: []
+        )
+        var archiveObject = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: baseArchive.encodedData()) as? [String: Any]
+        )
+        archiveObject["coverImages"] = [coverURL: coverData.base64EncodedString()]
+        let archiveData = try JSONSerialization.data(withJSONObject: archiveObject)
+        let archive = try LibraryBackupArchive.decode(archiveData)
+        let manifestData = try PortableBackupArchive.encodedManifestData(from: archive)
+        let parts = try PortableBackupArchive.sidecarParts(from: archive)
+
+        let backupDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rft-portable-sidecar-\(UUID().uuidString)", isDirectory: true)
+        let mediaDirectory = backupDirectory.appendingPathComponent(
+            BackupDestination.mediaFolderName,
+            isDirectory: true
+        )
+        defer { try? FileManager.default.removeItem(at: backupDirectory) }
+        try FileManager.default.createDirectory(at: mediaDirectory, withIntermediateDirectories: true)
+        for (key, data) in parts.media {
+            try data.write(to: mediaDirectory.appendingPathComponent(key), options: .atomic)
+        }
+
+        let restored = try PortableBackupArchive.decode(
+            manifestData,
+            externalMediaDirectory: mediaDirectory
+        )
+
+        XCTAssertEqual(parts.media.count, 2)
+        XCTAssertEqual(restored.archive.series.first?.relatedScreenshotData, Data([11, 22, 33, 44]))
+        XCTAssertEqual(try restored.archive.encodedData(), try archive.encodedData())
+    }
+
     @MainActor
     func testLibraryBackupArchiveRestoresIntoEmptyContainer() throws {
         let schema = Schema([
