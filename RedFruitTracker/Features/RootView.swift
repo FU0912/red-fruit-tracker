@@ -1715,8 +1715,10 @@ private final class CoverImageLoader: ObservableObject {
 
     private func loadFromNetwork(_ url: URL, cacheKey: String) {
         task = Task {
-            let data = await CoverImageRequestStore.shared.data(for: url, key: cacheKey)
-            let image = data.flatMap(Self.decodeImage)
+            let image = await Task.detached(priority: .utility) {
+                let data = await CoverImageRequestStore.shared.data(for: url, key: cacheKey)
+                return data.flatMap(Self.decodeImage)
+            }.value
             await MainActor.run { [weak self] in
                 guard let self, self.loadedURL == cacheKey else { return }
                 if let image {
@@ -1873,6 +1875,7 @@ private struct StatsView: View {
     @State private var tagStatisticsSummary = TagStatisticsSummary(workCount: 0, slices: [])
     @State private var isLoadingTagStatistics = true
     @State private var openPage: StatisticsPage?
+    @State private var statisticsDataRevision = 0
 
     private enum StatisticsPage: Identifiable {
         case ranking
@@ -2060,12 +2063,12 @@ private struct StatsView: View {
     }
 
     var body: some View {
-        let request = TagStatisticsRequest(
-            input: TagStatistics.input(
-                series: series,
-                episodes: episodes,
-                personalRecords: personalRecords
-            ),
+        let personalBySeriesID = Dictionary(
+            personalRecords.map { ($0.sourceSeriesID, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let statisticsTaskKey = TagStatisticsRefreshKey(
+            dataRevision: statisticsDataRevision,
             period: tagStatisticsPeriod
         )
         let yearOptions = tagStatisticsYearOptions
@@ -2086,7 +2089,7 @@ private struct StatsView: View {
                             } label: {
                                 StatTile(
                                     title: filter.title,
-                                    value: "\(count(for: filter))",
+                                    value: "\(count(for: filter, personalBySeriesID: personalBySeriesID))",
                                     symbol: filter.systemImage
                                 )
                                 .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
@@ -2176,19 +2179,24 @@ private struct StatsView: View {
                 }
             }
         }
-        .task(id: request) {
+        .task(id: statisticsTaskKey) {
             isLoadingTagStatistics = true
             let now = Date()
             let calendar = Calendar.current
+            let input = TagStatistics.input(
+                series: series,
+                episodes: episodes,
+                personalRecords: personalRecords
+            )
             let result = await Task.detached(priority: .userInitiated) {
                 let summary = TagStatistics.summary(
-                    input: request.input,
-                    period: request.period,
+                    input: input,
+                    period: statisticsTaskKey.period,
                     now: now,
                     calendar: calendar
                 )
                 let years = TagStatistics.yearOptions(
-                    in: request.input,
+                    in: input,
                     currentYear: calendar.component(.year, from: now),
                     calendar: calendar
                 )
@@ -2199,8 +2207,19 @@ private struct StatsView: View {
             tagStatisticsYearOptions = result.1
             isLoadingTagStatistics = false
         }
+        .onReceive(NotificationCenter.default.publisher(for: .redFruitLibraryDidSave)) { _ in
+            Task { @MainActor in
+                await Task.yield()
+                statisticsDataRevision &+= 1
+            }
+        }
     }
 
+}
+
+private struct TagStatisticsRefreshKey: Equatable, Sendable {
+    let dataRevision: Int
+    let period: TagStatisticsPeriod
 }
 
 private struct TagDistributionDonut: View {
@@ -2605,7 +2624,10 @@ private struct UpdateNotificationListView: View {
 }
 
 private extension StatsView {
-    func count(for filter: LibraryFilter) -> Int {
+    func count(
+        for filter: LibraryFilter,
+        personalBySeriesID: [String: PersonalRecord]
+    ) -> Int {
         switch filter {
         case .all:
             return series.count
@@ -2617,11 +2639,11 @@ private extension StatsView {
             return unknownStatusCount
         case .appointments:
             return series.filter { item in
-                personalRecords.first(where: { $0.sourceSeriesID == item.sourceSeriesID })?.nextSeasonDate != nil
+                personalBySeriesID[item.sourceSeriesID]?.nextSeasonDate != nil
             }.count
         case .followed:
             return series.filter { item in
-                personalRecords.first(where: { $0.sourceSeriesID == item.sourceSeriesID })?.followsUpdates == true
+                personalBySeriesID[item.sourceSeriesID]?.followsUpdates == true
             }.count
         case .serializing:
             return series.filter { item in
@@ -2633,7 +2655,7 @@ private extension StatsView {
         case .unstarted, .watching, .finished, .paused, .dropped:
             return series.filter { item in
                 ShelfState.resolve(
-                    personalRecords.first(where: { $0.sourceSeriesID == item.sourceSeriesID })?.localShelfState
+                    personalBySeriesID[item.sourceSeriesID]?.localShelfState
                 ).rawValue == filter.rawValue
             }.count
         }
@@ -2677,7 +2699,15 @@ private struct FilteredSeriesView: View {
     private var seasons: [SeasonRecord]
     @Query private var personalRecords: [PersonalRecord]
 
+    private var personalBySeriesID: [String: PersonalRecord] {
+        Dictionary(
+            personalRecords.map { ($0.sourceSeriesID, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+    }
+
     private var filteredSeries: [SeriesRecord] {
+        let personalBySeriesID = self.personalBySeriesID
         if filter == .ratingRanking {
             let ratings = Dictionary(personalRecords.compactMap { record in
                 record.myRating.map { (record.sourceSeriesID, $0) }
@@ -2704,14 +2734,14 @@ private struct FilteredSeriesView: View {
                 return item.completionStatus == nil
                     || item.completionStatus == SeriesCompletionStatus.unknown.rawValue
             case .appointments:
-                return personalRecords.first(where: { $0.sourceSeriesID == item.sourceSeriesID })?.nextSeasonDate != nil
+                return personalBySeriesID[item.sourceSeriesID]?.nextSeasonDate != nil
             case .followed:
-                return personalRecords.first(where: { $0.sourceSeriesID == item.sourceSeriesID })?.followsUpdates == true
+                return personalBySeriesID[item.sourceSeriesID]?.followsUpdates == true
             case .serializing:
                 return item.isSerializing && item.completionStatus != SeriesCompletionStatus.completed.rawValue
             case .unstarted, .watching, .finished, .paused, .dropped:
                 return ShelfState.resolve(
-                    personalRecords.first(where: { $0.sourceSeriesID == item.sourceSeriesID })?.localShelfState
+                    personalBySeriesID[item.sourceSeriesID]?.localShelfState
                 ).rawValue == filter.rawValue
             }
         }
@@ -2719,6 +2749,7 @@ private struct FilteredSeriesView: View {
 
     var body: some View {
         let visibleSeries = filteredSeries
+        let personalBySeriesID = self.personalBySeriesID
         let verifiedSeasonCounts = seasons.reduce(into: [String: Int]()) { counts, season in
             if season.isUnverifiedSeason != true {
                 counts[season.sourceSeriesID, default: 0] += 1
@@ -2736,7 +2767,7 @@ private struct FilteredSeriesView: View {
                     SeriesCard(
                         series: item,
                         seasonCount: verifiedSeasonCounts[item.sourceSeriesID] ?? 0,
-                        personal: personalRecords.first { $0.sourceSeriesID == item.sourceSeriesID },
+                        personal: personalBySeriesID[item.sourceSeriesID],
                         accessibilityIdentifier: "filtered-series-\(item.sourceSeriesID)",
                         onSelect: { selectedSeries = item }
                     )
