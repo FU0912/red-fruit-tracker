@@ -134,6 +134,7 @@ jobs:
               "-only-testing:RedFruitTrackerTests/LibraryModelTests/testPublicSeasonSearchFindsLaterSeasonsAfterHTTP444" \
               "-only-testing:RedFruitTrackerTests/LibraryModelTests/testLibraryBackupArchiveRoundTripsAllLocalRecords" \
               "-only-testing:RedFruitTrackerTests/LibraryModelTests/testPortableBackupManifestRestoresMediaFromSiblingFolder" \
+              "-only-testing:RedFruitTrackerTests/LibraryModelTests/testPortableBackupAcceptsLegacyInlineCoverImages" \
               | tee xcodebuild-test.log || test_status=$?
           elif [ "${{ inputs.startup_compat_only }}" = "true" ]; then
             xcodebuild test \

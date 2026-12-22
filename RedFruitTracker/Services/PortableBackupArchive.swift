@@ -121,7 +121,12 @@ enum PortableBackupArchive {
             var coverImages: [String: String] = [:]
             for (url, rawValue) in references {
                 guard let value = rawValue as? String else { throw Error.missingMedia }
-                guard let key = key(fromMarker: value), let data = media[key] else {
+                guard let key = key(fromMarker: value) else {
+                    guard Data(base64Encoded: value) != nil else { throw Error.missingMedia }
+                    coverImages[url] = value
+                    continue
+                }
+                guard let data = media[key] else {
                     throw Error.missingMedia
                 }
                 coverImages[url] = data.base64EncodedString()

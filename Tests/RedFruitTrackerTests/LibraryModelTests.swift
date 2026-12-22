@@ -288,6 +288,51 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(try restored.archive.encodedData(), try archive.encodedData())
     }
 
+    func testPortableBackupAcceptsLegacyInlineCoverImages() throws {
+        let coverURL = "https://example.com/legacy-cover.jpg"
+        let coverData = Data([0xFF, 0xD8, 0xFF, 0xD9])
+        let series = SeriesRecord(
+            sourceSeriesID: "portable-legacy-inline-series",
+            title: "旧版内嵌封面备份",
+            coverURL: coverURL
+        )
+        let archive = LibraryBackupArchive(
+            exportedAt: Date(timeIntervalSince1970: 1_800_000_200),
+            series: [SeriesBackupRecord(series)],
+            seasons: [],
+            episodes: [],
+            personalRecords: [],
+            officialSnapshots: [],
+            importInboxItems: [],
+            updateNotifications: []
+        )
+        var object = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: archive.encodedData()) as? [String: Any]
+        )
+        object["coverImages"] = [coverURL: coverData.base64EncodedString()]
+        let legacyManifest = try JSONSerialization.data(withJSONObject: object)
+        let expectedArchive = try LibraryBackupArchive.decode(legacyManifest)
+        var portableData = Data("RFT_PORTABLE_BACKUP_V1\n".utf8)
+        appendBigEndian(UInt64(legacyManifest.count), to: &portableData)
+        portableData.append(legacyManifest)
+        appendBigEndian(UInt32(0), to: &portableData)
+
+        let restored = try PortableBackupArchive.decode(portableData)
+        XCTAssertEqual(restored.archive, expectedArchive)
+    }
+
+    private func appendBigEndian(_ value: UInt32, to data: inout Data) {
+        for shift in stride(from: 24, through: 0, by: -8) {
+            data.append(UInt8((value >> UInt32(shift)) & 0xff))
+        }
+    }
+
+    private func appendBigEndian(_ value: UInt64, to data: inout Data) {
+        for shift in stride(from: 56, through: 0, by: -8) {
+            data.append(UInt8((value >> UInt64(shift)) & 0xff))
+        }
+    }
+
     @MainActor
     func testLibraryBackupArchiveRestoresIntoEmptyContainer() throws {
         let schema = Schema([
