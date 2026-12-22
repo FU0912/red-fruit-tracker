@@ -217,7 +217,7 @@ jobs:
           if ! grep -Fq '.fileExporter(' RedFruitTracker/Features/RootView.swift \
             || ! grep -Fq 'forOpeningContentTypes: [.item]' RedFruitTracker/Services/BackupDocumentPicker.swift \
             || ! grep -Fq 'asCopy: asCopy' RedFruitTracker/Services/BackupDocumentPicker.swift \
-            || ! grep -Fq 'BackupDocumentPicker(asCopy: false)' RedFruitTracker/Features/RootView.swift \
+            || ! grep -Fq 'BackupDocumentPicker(asCopy: true)' RedFruitTracker/Features/RootView.swift \
             || ! grep -Fq 'NSFileCoordinator' RedFruitTracker/Services/PortableBackupArchive.swift; then
             echo "File-based backup requires a system save panel and in-place, coordinated portable backup restore."
             exit 1
