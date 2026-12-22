@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import os
 import UniformTypeIdentifiers
 
 extension UTType {
@@ -33,20 +32,34 @@ enum PortableBackupArchive {
     }
 
     static func sidecarParts(from archive: LibraryBackupArchive) throws -> SidecarParts {
-        let media = OSAllocatedUnfairLock(initialState: [String: Data]())
-        let manifest = try archive.encodedData(dataEncodingStrategy: .custom { data, encoder in
-            var value = encoder.singleValueContainer()
-            let path = encoder.codingPath
-            if path.first?.stringValue == "coverImages" ||
-                (path.first?.stringValue == "series" && path.last?.stringValue == "relatedScreenshotData") {
+        var object = try jsonObject(from: archive.encodedData())
+        var media: [String: Data] = [:]
+
+        if let coverImages = object["coverImages"] as? [String: Any] {
+            var references: [String: String] = [:]
+            for (url, value) in coverImages {
+                guard let encoded = value as? String,
+                      let data = Data(base64Encoded: encoded) else { continue }
                 let key = mediaKey(for: data)
-                media.withLock { $0[key] = data }
-                try value.encode(marker(for: key))
-            } else {
-                try value.encode(data.base64EncodedString())
+                media[key] = data
+                references[url] = marker(for: key)
             }
-        })
-        return SidecarParts(manifest: manifest, media: media.withLock { $0 })
+            object["coverImages"] = references.isEmpty ? nil : references
+        }
+
+        if var series = object["series"] as? [[String: Any]] {
+            for index in series.indices {
+                guard let encoded = series[index]["relatedScreenshotData"] as? String,
+                      let data = Data(base64Encoded: encoded) else { continue }
+                let key = mediaKey(for: data)
+                media[key] = data
+                series[index]["relatedScreenshotData"] = marker(for: key)
+            }
+            object["series"] = series
+        }
+
+        let manifest = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        return SidecarParts(manifest: manifest, media: media)
     }
 
     private static func packedData(manifest: Data, media: [String: Data]) -> Data {
