@@ -13,7 +13,11 @@ struct BackupDocumentPicker: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         let picker = UIDocumentPickerViewController(
-            forOpeningContentTypes: [.redFruitPortableBackup, .json],
+            // Some files created by older builds are presented by Files with a
+            // generic provider UTI instead of the app's exported custom UTI.
+            // Opening generic data keeps the system row selectable, while the
+            // importer still validates the extension and container contents.
+            forOpeningContentTypes: [.data],
             asCopy: asCopy
         )
         picker.delegate = context.coordinator
