@@ -449,9 +449,12 @@ struct RootView: View {
             }
         case .success(let url):
             let didAccess = url.startAccessingSecurityScopedResource()
+            let sourceFolder = url.deletingLastPathComponent()
+            let didAccessFolder = sourceFolder.startAccessingSecurityScopedResource()
             Task { @MainActor in
                 defer {
                     if didAccess { url.stopAccessingSecurityScopedResource() }
+                    if didAccessFolder { sourceFolder.stopAccessingSecurityScopedResource() }
                 }
                 do {
                     let restored = try await Task.detached(priority: .userInitiated) {
