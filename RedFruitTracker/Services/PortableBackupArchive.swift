@@ -132,7 +132,7 @@ enum PortableBackupArchive {
 
     private static func externalMedia(key: String, directory: URL) throws -> Data {
         let url = directory.appendingPathComponent(key, isDirectory: false)
-        var coordinatedData: Result<Data, Swift.Error>?
+        var coordinatedData: Data?
         var coordinationError: NSError?
         let coordinator = NSFileCoordinator(filePresenter: nil)
         coordinator.coordinate(
@@ -140,13 +140,14 @@ enum PortableBackupArchive {
             options: .withoutChanges,
             error: &coordinationError
         ) { coordinatedURL in
-            coordinatedData = Result {
-                try Data(contentsOf: coordinatedURL, options: .mappedIfSafe)
-            }
+            coordinatedData = try? Data(contentsOf: coordinatedURL, options: .mappedIfSafe)
         }
-        if let coordinationError { throw coordinationError }
-        guard let coordinatedData else { throw Error.missingMedia }
-        let data = try coordinatedData.get()
+        let data = coordinatedData
+            ?? (try? Data(contentsOf: url, options: .mappedIfSafe))
+        guard let data else {
+            if let coordinationError { throw coordinationError }
+            throw Error.missingMedia
+        }
         guard mediaKey(for: data) == key else { throw Error.missingMedia }
         return data
     }

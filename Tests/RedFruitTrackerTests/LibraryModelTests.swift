@@ -263,8 +263,20 @@ final class LibraryModelTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: backupDirectory) }
         try FileManager.default.createDirectory(at: mediaDirectory, withIntermediateDirectories: true)
         for (key, data) in parts.media {
-            try data.write(to: mediaDirectory.appendingPathComponent(key), options: .atomic)
+            let mediaURL = mediaDirectory.appendingPathComponent(key)
+            try data.write(to: mediaURL, options: .atomic)
+            XCTAssertEqual(try Data(contentsOf: mediaURL), data)
         }
+        XCTAssertEqual(parts.media.count, 2)
+
+        let manifestObject = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: parts.manifest) as? [String: Any]
+        )
+        let coverReferences = try XCTUnwrap(manifestObject["coverImages"] as? [String: String])
+        XCTAssertTrue(coverReferences[coverURL]?.hasPrefix("@media:") == true)
+        let seriesManifest = try XCTUnwrap(manifestObject["series"] as? [[String: Any]])
+        let screenshotReference = try XCTUnwrap(seriesManifest.first?["relatedScreenshotData"] as? String)
+        XCTAssertTrue(screenshotReference.hasPrefix("@media:"))
 
         let restored = try PortableBackupArchive.decode(
             manifestData,
