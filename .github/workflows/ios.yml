@@ -215,7 +215,7 @@ jobs:
             exit 1
           fi
           if ! grep -Fq '.fileExporter(' RedFruitTracker/Features/RootView.swift \
-            || ! grep -Fq 'forOpeningContentTypes: [.data]' RedFruitTracker/Services/BackupDocumentPicker.swift \
+            || ! grep -Fq 'forOpeningContentTypes: [.item]' RedFruitTracker/Services/BackupDocumentPicker.swift \
             || ! grep -Fq 'asCopy: asCopy' RedFruitTracker/Services/BackupDocumentPicker.swift \
             || ! grep -Fq 'BackupDocumentPicker(asCopy: false)' RedFruitTracker/Features/RootView.swift \
             || ! grep -Fq 'NSFileCoordinator' RedFruitTracker/Services/PortableBackupArchive.swift; then

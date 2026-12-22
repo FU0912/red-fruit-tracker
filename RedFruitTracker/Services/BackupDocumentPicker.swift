@@ -13,11 +13,10 @@ struct BackupDocumentPicker: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         let picker = UIDocumentPickerViewController(
-            // Some files created by older builds are presented by Files with a
-            // generic provider UTI instead of the app's exported custom UTI.
-            // Opening generic data keeps the system row selectable, while the
-            // importer still validates the extension and container contents.
-            forOpeningContentTypes: [.data],
+            // Older backups may have no extension or an unregistered provider
+            // UTI. Use the generic item type so Files does not filter them out.
+            // The importer validates the selected bytes after the callback.
+            forOpeningContentTypes: [.item],
             asCopy: asCopy
         )
         picker.delegate = context.coordinator
