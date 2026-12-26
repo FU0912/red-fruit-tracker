@@ -186,7 +186,8 @@ final class PerformanceDiagnostics: NSObject, ObservableObject {
     }
 
     func action(_ label: String, sampleNextFrame: Bool = false, minimumInterval: CFTimeInterval = 0) {
-        guard displayLink != nil else { return }
+        guard isRecording else { return }
+        if displayLink == nil, !isPanelVisible { return }
         let now = CACurrentMediaTime()
         if minimumInterval > 0 {
             let previous = lastActions[label] ?? -.infinity
@@ -194,7 +195,7 @@ final class PerformanceDiagnostics: NSObject, ObservableObject {
             lastActions[label] = now
         }
         append("操作 · \(currentPage) · \(label)")
-        if sampleNextFrame { nextFrameAction = (label, now) }
+        if sampleNextFrame, displayLink != nil { nextFrameAction = (label, now) }
     }
 
     func workStarted() -> CFTimeInterval? {

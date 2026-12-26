@@ -50,10 +50,12 @@ struct PerformanceDiagnosticsView: View {
                     Button("复制日志") {
                         UIPasteboard.general.string = diagnostics.logText
                         copyMessage = "已复制日志"
+                        diagnostics.action("从诊断面板复制日志")
                     }
                     .disabled(!diagnostics.hasLog)
                     .accessibilityIdentifier("performance-copy")
                     Button("导出日志到文件") {
+                        diagnostics.action("准备导出日志文件")
                         exportDocument = PerformanceLogDocument(text: diagnostics.logText)
                         isExporting = true
                     }
@@ -94,7 +96,12 @@ struct PerformanceDiagnosticsView: View {
                 defaultFilename: "漫剧性能日志-\(Date.now.formatted(.iso8601.year().month().day().dateSeparator(.dash)))"
             ) { result in
                 exportDocument = nil
-                if case .failure(let failure) = result { exportError = failure.localizedDescription }
+                switch result {
+                case .success(let url): diagnostics.action("日志导出完成 · \(url.lastPathComponent)")
+                case .failure(let failure):
+                    diagnostics.action("日志导出失败或取消 · \(failure.localizedDescription)")
+                    exportError = failure.localizedDescription
+                }
             }
             .alert("导出日志失败", isPresented: Binding(
                 get: { exportError != nil },
