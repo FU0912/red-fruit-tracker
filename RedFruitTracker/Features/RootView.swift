@@ -72,6 +72,7 @@ struct RootView: View {
 
     @State private var selectedTab = 0
     @State private var isShowingAdd = false
+    @State private var isShowingPerformanceDiagnostics = false
     @State private var fileBackupFeedback: String?
     @State private var isCreatingBackup = false
     @State private var isExportingBackup = false
@@ -92,15 +93,25 @@ struct RootView: View {
     @State private var requestedSeriesOpenID: String?
 
     var body: some View {
-        TabView(selection: $selectedTab) {
+        TabView(selection: Binding(
+            get: { selectedTab },
+            set: { tab in
+                updatePerformanceTab(tab)
+                selectedTab = tab
+            }
+        )) {
             LibraryView(
                 requestedSeriesID: $requestedSeriesOpenID,
                 pendingShareURL: pendingShareURL,
-                onAdd: { isShowingAdd = true },
+                onAdd: {
+                    PerformanceDiagnostics.shared.requestPage("打开添加作品", destination: "添加作品")
+                    isShowingAdd = true
+                },
                 onQuickPaste: importPastedShare,
                 onPasteShare: importPastedShare,
                 onExportBackup: exportBackup,
-                onImportBackup: { isImportingBackup = true }
+                onImportBackup: { isImportingBackup = true },
+                onOpenPerformanceDiagnostics: { isShowingPerformanceDiagnostics = true }
             )
             .tabItem {
                 Label("书架", systemImage: "books.vertical.fill")
@@ -109,12 +120,20 @@ struct RootView: View {
 
             StatsView { sourceID in
                 requestedSeriesOpenID = sourceID
+                updatePerformanceTab(0)
                 selectedTab = 0
             }
                 .tabItem {
                     Label("统计", systemImage: "chart.xyaxis.line")
                 }
                 .tag(1)
+        }
+        .onChange(of: selectedTab) { _, tab in updatePerformanceTab(tab) }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+            PerformanceDiagnostics.shared.action("键盘显示完成")
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+            PerformanceDiagnostics.shared.action("键盘收起完成")
         }
         .overlay {
             clipboardImportOverlay
@@ -167,6 +186,12 @@ struct RootView: View {
                 }
                 presentedShareURL = nil
             }
+            .performancePage("添加作品")
+        }
+        .sheet(isPresented: $isShowingPerformanceDiagnostics, onDismiss: {
+            PerformanceDiagnostics.shared.setPanelVisible(false)
+        }) {
+            PerformanceDiagnosticsView()
         }
         .task {
             refreshPendingShare()
@@ -181,6 +206,7 @@ struct RootView: View {
             presentAutomaticBackupFailureIfNeeded()
         }
         .onChange(of: scenePhase) { _, newPhase in
+            PerformanceDiagnostics.shared.setForeground(newPhase == .active)
             if newPhase == .active {
                 refreshPendingShare()
                 startPendingShortcutImport()
@@ -256,6 +282,11 @@ struct RootView: View {
         } message: {
             Text(clipboardFeedback ?? "")
         }
+    }
+
+    private func updatePerformanceTab(_ tab: Int) {
+        let page = tab == 0 ? PerformanceDiagnostics.library : PerformanceDiagnostics.statistics
+        PerformanceDiagnostics.shared.selectTab(page)
     }
 
     @MainActor
@@ -559,6 +590,7 @@ private struct LibraryView: View {
     let onPasteShare: ([String]) -> Void
     let onExportBackup: () -> Void
     let onImportBackup: () -> Void
+    let onOpenPerformanceDiagnostics: () -> Void
 
     @AppStorage("redFruitTracker.officialRatingTrendCleaned") private var didClearLegacyRatingTrend = false
     @State private var searchText = ""
@@ -623,7 +655,8 @@ private struct LibraryView: View {
                             onCancel: refresh.stop,
                             onRefreshAll: { refresh.start(in: modelContext) },
                             onExportBackup: onExportBackup,
-                            onImportBackup: onImportBackup
+                            onImportBackup: onImportBackup,
+                            onOpenPerformanceDiagnostics: onOpenPerformanceDiagnostics
                         )
                         LibraryEmptyState(
                             isSearching: isSearching,
@@ -642,7 +675,8 @@ private struct LibraryView: View {
                             onCancel: refresh.stop,
                             onRefreshAll: { refresh.start(in: modelContext) },
                             onExportBackup: onExportBackup,
-                            onImportBackup: onImportBackup
+                            onImportBackup: onImportBackup,
+                            onOpenPerformanceDiagnostics: onOpenPerformanceDiagnostics
                         )
                             .listRowInsets(EdgeInsets())
                             .listRowSeparator(.hidden)
@@ -675,7 +709,12 @@ private struct LibraryView: View {
                                 seasonCount: seasonCountsBySeriesID[item.sourceSeriesID] ?? 0,
                                 personal: recordsBySeriesID[item.sourceSeriesID],
                                 accessibilityIdentifier: "series-card-\(item.sourceSeriesID)",
-                                onSelect: { selectedSeries = item }
+                                onSelect: {
+                                    PerformanceDiagnostics.shared.requestPage(
+                                        "点开作品", destination: PerformanceDiagnostics.detail(item.title)
+                                    )
+                                    selectedSeries = item
+                                }
                             )
                             .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                             .listRowSeparator(.hidden)
@@ -696,8 +735,10 @@ private struct LibraryView: View {
                     .scrollContentBackground(.hidden)
                     .padding(.top, 6)
                     .accessibilityIdentifier("library-list")
+                    .background(PerformanceScrollProbe(page: PerformanceDiagnostics.library, findsList: true))
                 }
             }
+            .performancePage(PerformanceDiagnostics.library)
             .toolbar(.hidden, for: .navigationBar)
             .overlay(alignment: .bottomTrailing) {
                 VStack(spacing: 10) {
@@ -706,7 +747,10 @@ private struct LibraryView: View {
                         hasSeries: !visibleSeries.isEmpty
                     )
                     if !visibleSeries.isEmpty {
-                        QuickPasteAddButton(onPaste: onQuickPaste, onLongPress: onAdd)
+                        QuickPasteAddButton(onPaste: { links in
+                            PerformanceDiagnostics.shared.action("快捷添加作品", sampleNextFrame: true)
+                            onQuickPaste(links)
+                        }, onLongPress: onAdd)
                     }
                 }
                 .padding(.trailing, 18)
@@ -762,6 +806,9 @@ private struct LibraryView: View {
             .onChange(of: requestedSeriesID) { _, sourceID in
                 guard let sourceID,
                       let matchingSeries = series.first(where: { $0.sourceSeriesID == sourceID }) else { return }
+                PerformanceDiagnostics.shared.requestPage(
+                    "从提醒进入作品", destination: PerformanceDiagnostics.detail(matchingSeries.title)
+                )
                 selectedSeries = matchingSeries
                 requestedSeriesID = nil
             }
@@ -838,6 +885,7 @@ private struct LibraryHeader: View {
     let onRefreshAll: () -> Void
     let onExportBackup: () -> Void
     let onImportBackup: () -> Void
+    let onOpenPerformanceDiagnostics: () -> Void
     @FocusState private var isSearchFocused: Bool
 
     private var lastBackupText: String {
@@ -872,6 +920,12 @@ private struct LibraryHeader: View {
                         Button(action: onImportBackup) {
                             Label("从文件恢复", systemImage: "square.and.arrow.down")
                         }
+                    }
+                    Section {
+                        Button(action: onOpenPerformanceDiagnostics) {
+                            Label("性能诊断", systemImage: "gauge")
+                        }
+                        .accessibilityIdentifier("performance-diagnostics-menu")
                     }
                 } label: {
                     Image(systemName: "externaldrive")
@@ -1012,6 +1066,7 @@ private final class LibraryScrollController: ObservableObject {
 
     func scrollToTop() {
         guard let scrollView else { return }
+        PerformanceDiagnostics.shared.action("返回书架顶部", sampleNextFrame: true)
         scrollView.setContentOffset(
             CGPoint(x: 0, y: -scrollView.adjustedContentInset.top),
             animated: false
@@ -1020,6 +1075,7 @@ private final class LibraryScrollController: ObservableObject {
 
     func scrollToBottom() {
         guard let scrollView else { return }
+        PerformanceDiagnostics.shared.action("跳转书架底部", sampleNextFrame: true)
         let bottom = scrollView.contentSize.height
             - scrollView.bounds.height
             + scrollView.adjustedContentInset.bottom
@@ -1883,6 +1939,15 @@ private struct StatsView: View {
         case filter(LibraryFilter)
         case seasonChanges
 
+        var performanceName: String {
+            switch self {
+            case .ranking: return "统计｜观看类型排行"
+            case .appointments: return "统计｜预约与提醒"
+            case .filter(let filter): return "统计｜\(filter.title)"
+            case .seasonChanges: return "统计｜季集数变化记录"
+            }
+        }
+
         var id: String {
             switch self {
             case .ranking: return "ranking"
@@ -1891,6 +1956,11 @@ private struct StatsView: View {
             case .seasonChanges: return "seasonChanges"
             }
         }
+    }
+
+    private func showStatisticsPage(_ page: StatisticsPage) {
+        PerformanceDiagnostics.shared.requestPage("打开\(page.performanceName)", destination: page.performanceName)
+        openPage = page
     }
 
     private var completedCount: Int {
@@ -1919,6 +1989,7 @@ private struct StatsView: View {
                 return tagStatisticsPeriod
             },
             set: { value in
+                PerformanceDiagnostics.shared.action("切换统计周期", sampleNextFrame: true)
                 if case .year(_) = value {
                     tagStatisticsPeriod = .year(selectedStatisticsYear)
                 } else {
@@ -1935,7 +2006,7 @@ private struct StatsView: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Button {
-                openPage = .ranking
+                showStatisticsPage(.ranking)
             } label: {
                 HStack {
                     Text("观看类型")
@@ -1956,7 +2027,7 @@ private struct StatsView: View {
             tagStatisticsControls(yearOptions: yearOptions)
 
             Button {
-                openPage = .ranking
+                showStatisticsPage(.ranking)
             } label: {
                 ZStack {
                     Color.clear
@@ -2085,7 +2156,7 @@ private struct StatsView: View {
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
                         ForEach(LibraryFilter.allCases.filter { $0 != .all }) { filter in
                             Button {
-                                openPage = filter == .appointments ? .appointments : .filter(filter)
+                                showStatisticsPage(filter == .appointments ? .appointments : .filter(filter))
                             } label: {
                                 StatTile(
                                     title: filter.title,
@@ -2100,7 +2171,7 @@ private struct StatsView: View {
                     }
 
                     Button {
-                        openPage = .seasonChanges
+                        showStatisticsPage(.seasonChanges)
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: "arrow.triangle.2.circlepath")
@@ -2150,44 +2221,51 @@ private struct StatsView: View {
                     }
                     }
                     .padding(AppLayout.pageInset)
+                    .background(PerformanceScrollProbe(page: PerformanceDiagnostics.statistics))
             }
+            .performancePage(PerformanceDiagnostics.statistics)
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .background(InteractiveBackGestureEnabler())
             .toolbar(.hidden, for: .navigationBar)
         }
         .fullScreenCover(item: $openPage) { page in
-            switch page {
-            case .ranking:
-                NavigationStack {
-                    TagStatisticsRankingView(
-                        summary: tagStatisticsSummary,
-                        periodTitle: tagStatisticsPeriod == .year(selectedStatisticsYear)
-                            ? "\(selectedStatisticsYear)年"
-                            : tagStatisticsPeriod.title,
-                        isLoading: isLoadingTagStatistics
-                    )
-                }
-            case .filter(let filter):
-                NavigationStack {
-                    FilteredSeriesView(filter: filter)
-                }
-            case .appointments:
-                UpdateNotificationListView(initialSegment: 1, onOpenSeries: onOpenSeries)
-            case .seasonChanges:
-                NavigationStack {
-                    SeasonChangeLogView(series: series)
+            Group {
+                switch page {
+                case .ranking:
+                    NavigationStack {
+                        TagStatisticsRankingView(
+                            summary: tagStatisticsSummary,
+                            periodTitle: tagStatisticsPeriod == .year(selectedStatisticsYear)
+                                ? "\(selectedStatisticsYear)年"
+                                : tagStatisticsPeriod.title,
+                            isLoading: isLoadingTagStatistics
+                        )
+                    }
+                case .filter(let filter):
+                    NavigationStack {
+                        FilteredSeriesView(filter: filter)
+                    }
+                case .appointments:
+                    UpdateNotificationListView(initialSegment: 1, onOpenSeries: onOpenSeries)
+                case .seasonChanges:
+                    NavigationStack {
+                        SeasonChangeLogView(series: series)
+                    }
                 }
             }
+            .performancePage(page.performanceName)
         }
         .task(id: statisticsTaskKey) {
             isLoadingTagStatistics = true
             let now = Date()
             let calendar = Calendar.current
+            let diagnosticStart = PerformanceDiagnostics.shared.workStarted()
             let input = TagStatistics.input(
                 series: series,
                 episodes: episodes,
                 personalRecords: personalRecords
             )
+            PerformanceDiagnostics.shared.workFinished("整理统计输入", start: diagnosticStart)
             let result = await Task.detached(priority: .userInitiated) {
                 let summary = TagStatistics.summary(
                     input: input,
@@ -2312,6 +2390,7 @@ private struct TagStatisticsRankingView: View {
                         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
                 }
                 .padding(AppLayout.pageInset)
+                .background(PerformanceScrollProbe(page: "统计｜观看类型排行"))
             }
         }
     }
@@ -2478,6 +2557,7 @@ private struct UpdateNotificationListView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            .background(PerformanceScrollProbe(page: "统计｜预约与提醒", findsList: true))
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
             .animation(.default, value: visibleNotifications.map(\.id))
         }
@@ -2769,7 +2849,12 @@ private struct FilteredSeriesView: View {
                         seasonCount: verifiedSeasonCounts[item.sourceSeriesID] ?? 0,
                         personal: personalBySeriesID[item.sourceSeriesID],
                         accessibilityIdentifier: "filtered-series-\(item.sourceSeriesID)",
-                        onSelect: { selectedSeries = item }
+                        onSelect: {
+                            PerformanceDiagnostics.shared.requestPage(
+                                "从统计点开作品", destination: PerformanceDiagnostics.detail(item.title)
+                            )
+                            selectedSeries = item
+                        }
                     )
                     .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                     .listRowSeparator(.hidden)
@@ -2777,6 +2862,7 @@ private struct FilteredSeriesView: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
+                .background(PerformanceScrollProbe(page: "统计｜\(filter.title)", findsList: true))
             }
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
@@ -2786,7 +2872,10 @@ private struct FilteredSeriesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("关闭") { dismiss() }
+                Button("关闭") {
+                    PerformanceDiagnostics.shared.requestPage("关闭统计列表", destination: PerformanceDiagnostics.statistics)
+                    dismiss()
+                }
                     .accessibilityIdentifier("filtered-series-close")
             }
         }
@@ -2880,6 +2969,7 @@ private struct SeasonChangeLogView: View {
                     }
                 }
                 .listStyle(.insetGrouped)
+                .background(PerformanceScrollProbe(page: "统计｜季集数变化记录", findsList: true))
             }
         }
         .navigationTitle("季集数变化记录")

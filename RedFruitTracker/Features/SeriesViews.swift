@@ -83,6 +83,7 @@ struct SeriesDetailView: View {
     }
 
     var body: some View {
+        let performancePage = PerformanceDiagnostics.detail(series.title)
         ScrollView {
             VStack(alignment: .leading, spacing: AppLayout.sectionSpacing) {
                 detailHeader
@@ -96,7 +97,9 @@ struct SeriesDetailView: View {
             .padding(.horizontal, AppLayout.pageInset)
             .padding(.top, 12)
             .padding(.bottom, 24)
+            .background(PerformanceScrollProbe(page: performancePage))
         }
+        .performancePage(performancePage)
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.interactively)
         .background(DetailTheme.background.ignoresSafeArea())
@@ -112,6 +115,7 @@ struct SeriesDetailView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button {
+                        PerformanceDiagnostics.shared.requestPage("编辑作品", destination: "编辑作品｜\(series.title)")
                         isShowingSeriesEdit = true
                     } label: {
                         Label("编辑作品", systemImage: "pencil")
@@ -125,6 +129,7 @@ struct SeriesDetailView: View {
                     .accessibilityIdentifier("refresh-series-button")
 
                     Button {
+                        PerformanceDiagnostics.shared.action("切换相关作品显示", sampleNextFrame: true)
                         relatedWorksVisibility = !isShowingRelatedWorks
                     } label: {
                         Label(isShowingRelatedWorks ? "隐藏相关作品" : "打开相关作品", systemImage: "link")
@@ -170,6 +175,7 @@ struct SeriesDetailView: View {
         }
         .sheet(isPresented: $isShowingSeriesEdit) {
             EditSeriesView(series: series)
+                .performancePage("编辑作品｜\(series.title)")
         }
         .metadataRefreshAlert(refreshReport, isPresented: Binding(
             get: { refreshReport != nil && scenePhase == .active },
@@ -213,6 +219,7 @@ struct SeriesDetailView: View {
 
     private func refreshSeries() {
         guard !isRefreshingSeries else { return }
+        PerformanceDiagnostics.shared.action("更新此作品", sampleNextFrame: true)
         let workTitle = "《\(series.title)》"
         isRefreshingSeries = true
 
@@ -830,7 +837,10 @@ struct SeriesDetailView: View {
             if let selectedSeasonNumber, numbers.contains(selectedSeasonNumber) { return selectedSeasonNumber }
             if let current = personalRecord?.currentSeasonNumber, numbers.contains(current) { return current }
             return numbers.first ?? 1
-        } set: { selectedSeasonNumber = $0 }
+        } set: { season in
+            PerformanceDiagnostics.shared.action("选择第\(season)季", sampleNextFrame: true)
+            selectedSeasonNumber = season
+        }
     }
 
     private var isSerializingBinding: Binding<Bool> {
@@ -1124,6 +1134,7 @@ private struct RelatedScreenshotSection: View {
                 selectedIndex: $viewerIndex,
                 onDelete: deleteScreenshot(at:)
             )
+            .performancePage("相关截图｜\(series.title)")
         }
         .alert("相关截图", isPresented: noticeBinding) {
             Button("好", role: .cancel) { notice = nil }
@@ -1164,6 +1175,7 @@ private struct RelatedScreenshotSection: View {
             RelatedScreenshotStrip(
                 attachments: attachments,
                 onSelect: { index in
+                    PerformanceDiagnostics.shared.requestPage("打开截图或视频", destination: "相关截图｜\(series.title)")
                     viewerIndex = index
                     isShowingViewer = true
                 },
@@ -1886,9 +1898,13 @@ private struct RelatedLivePhotoPreview: UIViewRepresentable {
 }
 
 struct InteractiveBackGestureEnabler: UIViewRepresentable {
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeUIView(context: Context) -> ProbeView { ProbeView() }
+
     func updateUIView(_ view: ProbeView, context: Context) {
-        DispatchQueue.main.async {
+        let coordinator = context.coordinator
+        DispatchQueue.main.async { [weak coordinator] in
             var controller = view.next as? UIViewController
             while let current = controller, current.navigationController == nil {
                 controller = current.parent
@@ -1896,9 +1912,38 @@ struct InteractiveBackGestureEnabler: UIViewRepresentable {
             guard let navigationController = controller?.navigationController else { return }
             navigationController.interactivePopGestureRecognizer?.isEnabled = true
             navigationController.interactivePopGestureRecognizer?.delegate = nil
+            coordinator?.observe(navigationController.interactivePopGestureRecognizer)
         }
     }
+
+    static func dismantleUIView(_ view: ProbeView, coordinator: Coordinator) {
+        coordinator.observe(nil)
+    }
+
     final class ProbeView: UIView {}
+
+    @MainActor
+    final class Coordinator: NSObject {
+        private weak var recognizer: UIGestureRecognizer?
+
+        func observe(_ newRecognizer: UIGestureRecognizer?) {
+            guard newRecognizer !== recognizer else { return }
+            recognizer?.removeTarget(self, action: #selector(didSwipeBack(_:)))
+            recognizer = newRecognizer
+            newRecognizer?.addTarget(self, action: #selector(didSwipeBack(_:)))
+        }
+
+        @objc private func didSwipeBack(_ recognizer: UIGestureRecognizer) {
+            switch recognizer.state {
+            case .began:
+                PerformanceDiagnostics.shared.requestPage("边缘滑动返回")
+            case .failed, .cancelled:
+                PerformanceDiagnostics.shared.cancelBackGesture()
+            default:
+                break
+            }
+        }
+    }
 }
 
 private struct DetailPill: View {
@@ -2682,12 +2727,14 @@ private struct ReviewTextView: UIViewRepresentable {
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {
+            PerformanceDiagnostics.shared.action("开始输入评价", sampleNextFrame: true)
             parent.isFocused = true
             parent.onEditingChanged(true)
             scrollCaretIntoView(textView, animated: true)
         }
 
         func textViewDidChange(_ textView: UITextView) {
+            let diagnosticStart = PerformanceDiagnostics.shared.workStarted()
             textView.invalidateIntrinsicContentSize()
             let width = max(textView.bounds.width, 1)
             let measuredHeight = textView.sizeThatFits(
@@ -2697,6 +2744,7 @@ private struct ReviewTextView: UIViewRepresentable {
                 parent.contentHeight = measuredHeight
             }
             scheduleCaretScroll(textView, animated: false)
+            PerformanceDiagnostics.shared.workFinished("计算评价输入框高度", start: diagnosticStart)
         }
 
         func textView(
@@ -2704,10 +2752,13 @@ private struct ReviewTextView: UIViewRepresentable {
             shouldChangeTextIn range: NSRange,
             replacementText text: String
         ) -> Bool {
+            let action = text == "\n" ? "评价换行" : text.isEmpty && range.length > 0 ? "评价删除文字" : "评价输入"
+            PerformanceDiagnostics.shared.action(action, sampleNextFrame: true, minimumInterval: 0.4)
             return true
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
+            PerformanceDiagnostics.shared.action("结束输入评价", sampleNextFrame: true)
             parent.isFocused = false
             parent.onEditingChanged(false)
             lastCommittedText = textView.text
@@ -2838,6 +2889,7 @@ private struct RatingScorePicker: View {
             draft = value.map { String(format: "%.1f", $0) } ?? ""
         }
         .onChange(of: isFocused) { wasFocused, focused in
+            PerformanceDiagnostics.shared.action(focused ? "开始输入评分" : "结束输入评分", sampleNextFrame: true)
             if wasFocused && !focused { commitDraft() }
         }
     }

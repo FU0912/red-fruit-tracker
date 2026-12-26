@@ -1,6 +1,38 @@
 import XCTest
 
 final class RedFruitTrackerUITests: XCTestCase {
+    func testPerformanceRecordingContinuesAfterClosingThePanel() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--ui-testing-fixture"]
+        app.launch()
+
+        let menu = app.buttons["file-backup-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        let diagnostics = app.buttons["performance-diagnostics-menu"]
+        XCTAssertTrue(diagnostics.waitForExistence(timeout: 5))
+        diagnostics.tap()
+
+        let start = app.buttons["performance-start"]
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        start.tap()
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        app.tabBars.buttons["统计"].tap()
+        XCTAssertTrue(app.buttons["tag-statistics-ranking-link"].waitForExistence(timeout: 5))
+        app.tabBars.buttons["书架"].tap()
+        menu.tap()
+        diagnostics.tap()
+
+        let stop = app.buttons["停止记录"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+        stop.tap()
+        let copy = app.buttons["performance-copy"]
+        if !copy.exists { app.swipeUp() }
+        XCTAssertTrue(copy.exists)
+        XCTAssertTrue(copy.isEnabled)
+        XCTAssertTrue(app.buttons["performance-export"].isEnabled)
+    }
+
     func testUnsignedBuildStaysOpenWithoutCloudKitEntitlement() {
         let app = XCUIApplication()
         app.launch()
