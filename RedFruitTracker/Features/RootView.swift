@@ -1930,6 +1930,10 @@ private struct StatsView: View {
     @State private var tagStatisticsYearOptions = [Calendar.current.component(.year, from: .now)]
     @State private var tagStatisticsSummary = TagStatisticsSummary(workCount: 0, slices: [])
     @State private var isLoadingTagStatistics = true
+    @State private var statisticsDashboardSummary = StatisticsDashboardSummary.empty
+    @State private var statisticsDashboardDataRevision = -1
+    @State private var statisticsInputSnapshot: StatisticsDashboardInput?
+    @State private var statisticsInputSnapshotRevision = -1
     @State private var openPage: StatisticsPage?
     @State private var statisticsDataRevision = 0
 
@@ -1963,21 +1967,13 @@ private struct StatsView: View {
         openPage = page
     }
 
-    private var completedCount: Int {
-        series.filter { $0.completionStatus == SeriesCompletionStatus.completed.rawValue }.count
-    }
-
-    private var ongoingCount: Int {
-        series.filter { $0.completionStatus == SeriesCompletionStatus.ongoing.rawValue }.count
-    }
-
-    private var unknownStatusCount: Int {
-        series.filter { $0.completionStatus == nil || $0.completionStatus == SeriesCompletionStatus.unknown.rawValue }.count
-    }
-
     private var lastUpdateText: String {
-        guard let date = snapshots.map(\.capturedAt).max() else { return "暂无更新" }
+        guard let date = statisticsDashboardSummary.lastUpdateAt else { return "暂无更新" }
         return date.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    private var isLoadingStatisticsDashboard: Bool {
+        statisticsDashboardDataRevision != statisticsDataRevision
     }
 
     private var tagStatisticsSelection: Binding<TagStatisticsPeriod> {
@@ -2134,10 +2130,6 @@ private struct StatsView: View {
     }
 
     var body: some View {
-        let personalBySeriesID = Dictionary(
-            personalRecords.map { ($0.sourceSeriesID, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
         let statisticsTaskKey = TagStatisticsRefreshKey(
             dataRevision: statisticsDataRevision,
             period: tagStatisticsPeriod
@@ -2160,7 +2152,9 @@ private struct StatsView: View {
                             } label: {
                                 StatTile(
                                     title: filter.title,
-                                    value: "\(count(for: filter, personalBySeriesID: personalBySeriesID))",
+                                    value: isLoadingStatisticsDashboard
+                                        ? "…"
+                                        : "\(statisticsDashboardSummary.count(for: filter))",
                                     symbol: filter.systemImage
                                 )
                                 .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
@@ -2186,7 +2180,9 @@ private struct StatsView: View {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 8)
-                            Text("\(SeasonChangeHistory.changes(from: snapshots).count)")
+                            Text(isLoadingStatisticsDashboard
+                                ? "…"
+                                : "\(statisticsDashboardSummary.seasonChangeCount)")
                                 .font(.headline.monospacedDigit())
                                 .foregroundStyle(.secondary)
                             Image(systemName: "chevron.right")
@@ -2214,7 +2210,8 @@ private struct StatsView: View {
                     .background(Color(uiColor: .secondarySystemGroupedBackground))
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-                    if unknownStatusCount > 0 {
+                    let unknownStatusCount = statisticsDashboardSummary.count(for: .unknown)
+                    if !isLoadingStatisticsDashboard && unknownStatusCount > 0 {
                         Text("还有 \(unknownStatusCount) 部作品待手动选择完结状态。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
@@ -2259,30 +2256,45 @@ private struct StatsView: View {
             isLoadingTagStatistics = true
             let now = Date()
             let calendar = Calendar.current
-            let diagnosticStart = PerformanceDiagnostics.shared.workStarted()
-            let input = TagStatistics.input(
-                series: series,
-                episodes: episodes,
-                personalRecords: personalRecords
-            )
-            PerformanceDiagnostics.shared.workFinished("整理统计输入", start: diagnosticStart)
+            if statisticsInputSnapshotRevision != statisticsTaskKey.dataRevision {
+                let snapshotStart = PerformanceDiagnostics.shared.workStarted()
+                statisticsInputSnapshot = StatisticsDashboardInput.make(
+                    series: series,
+                    personalRecords: personalRecords,
+                    episodes: episodes,
+                    snapshots: snapshots
+                )
+                statisticsInputSnapshotRevision = statisticsTaskKey.dataRevision
+                PerformanceDiagnostics.shared.workFinished("提取统计数据快照", start: snapshotStart)
+            }
+            guard let input = statisticsInputSnapshot else { return }
             let result = await Task.detached(priority: .userInitiated) {
+                let calculationStart = ProcessInfo.processInfo.systemUptime
+                let tagInput = input.tagStatisticsInput
                 let summary = TagStatistics.summary(
-                    input: input,
+                    input: tagInput,
                     period: statisticsTaskKey.period,
                     now: now,
                     calendar: calendar
                 )
                 let years = TagStatistics.yearOptions(
-                    in: input,
+                    in: tagInput,
                     currentYear: calendar.component(.year, from: now),
                     calendar: calendar
                 )
-                return (summary, years)
+                let dashboard = StatisticsDashboardCalculator.summary(from: input)
+                let calculationDuration = ProcessInfo.processInfo.systemUptime - calculationStart
+                return (summary, years, dashboard, calculationDuration)
             }.value
             guard !Task.isCancelled else { return }
+            PerformanceDiagnostics.shared.backgroundWorkFinished(
+                "统计汇总、筛选计数和季集历史计数",
+                duration: result.3
+            )
             tagStatisticsSummary = result.0
             tagStatisticsYearOptions = result.1
+            statisticsDashboardSummary = result.2
+            statisticsDashboardDataRevision = statisticsTaskKey.dataRevision
             isLoadingTagStatistics = false
         }
         .onReceive(NotificationCenter.default.publisher(for: .redFruitLibraryDidSave)) { _ in
@@ -2700,45 +2712,6 @@ private struct UpdateNotificationListView: View {
             .map(\.seasonNumber)
             .max() ?? 0
         return number + 1
-    }
-}
-
-private extension StatsView {
-    func count(
-        for filter: LibraryFilter,
-        personalBySeriesID: [String: PersonalRecord]
-    ) -> Int {
-        switch filter {
-        case .all:
-            return series.count
-        case .completed:
-            return completedCount
-        case .ongoing:
-            return ongoingCount
-        case .unknown:
-            return unknownStatusCount
-        case .appointments:
-            return series.filter { item in
-                personalBySeriesID[item.sourceSeriesID]?.nextSeasonDate != nil
-            }.count
-        case .followed:
-            return series.filter { item in
-                personalBySeriesID[item.sourceSeriesID]?.followsUpdates == true
-            }.count
-        case .serializing:
-            return series.filter { item in
-                item.isSerializing && item.completionStatus != SeriesCompletionStatus.completed.rawValue
-            }.count
-        case .ratingRanking:
-            let ratedIDs = Set(personalRecords.filter { $0.myRating != nil }.map(\.sourceSeriesID))
-            return series.filter { ratedIDs.contains($0.sourceSeriesID) }.count
-        case .unstarted, .watching, .finished, .paused, .dropped:
-            return series.filter { item in
-                ShelfState.resolve(
-                    personalBySeriesID[item.sourceSeriesID]?.localShelfState
-                ).rawValue == filter.rawValue
-            }.count
-        }
     }
 }
 

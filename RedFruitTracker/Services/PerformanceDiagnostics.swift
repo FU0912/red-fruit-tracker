@@ -209,6 +209,11 @@ final class PerformanceDiagnostics: NSObject, ObservableObject {
         append("主线程工作 · \(currentPage) · \(label) · \(ms(elapsed))")
     }
 
+    func backgroundWorkFinished(_ label: String, duration: CFTimeInterval) {
+        guard displayLink != nil else { return }
+        append("后台计算 · \(label) · \(ms(duration * 1000))")
+    }
+
     func scrollGesture(_ recognizer: UIPanGestureRecognizer, in view: UIScrollView, page: String) {
         guard displayLink != nil, page == currentPage else { return }
         let velocity = recognizer.velocity(in: view)

@@ -195,7 +195,7 @@ jobs:
             cp -R "$app_path" build/ipa/Payload/
             short_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app_path/Info.plist")
             build_number=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app_path/Info.plist")
-            versioned_path="$GITHUB_WORKSPACE/artifacts/RedFruitTracker-unsigned-device-v${short_version}-build${build_number}.ipa"
+            versioned_path="$GITHUB_WORKSPACE/artifacts/漫剧记录-诊断-v${short_version}-build${build_number}.ipa"
             (cd build/ipa && zip -qry "$GITHUB_WORKSPACE/artifacts/RedFruitTracker-unsigned-device.ipa" Payload)
             cp "$GITHUB_WORKSPACE/artifacts/RedFruitTracker-unsigned-device.ipa" "$versioned_path"
           else
@@ -229,7 +229,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          ipa_path="$(find artifacts -maxdepth 1 -name 'RedFruitTracker-unsigned-device-v*-build*.ipa' -print -quit)"
+          ipa_path="$(find artifacts -maxdepth 1 -name '漫剧记录-诊断-v*-build*.ipa' -print -quit)"
           if [ -z "$ipa_path" ]; then
             echo "Versioned unsigned IPA was not found."
             exit 1
