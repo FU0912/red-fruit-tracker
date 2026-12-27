@@ -1968,7 +1968,7 @@ private struct StatsView: View {
     }
 
     private var lastUpdateText: String {
-        guard let date = statisticsDashboardSummary.lastUpdateAt else { return "暂无更新" }
+        guard let date = snapshots.map(\.capturedAt).max() else { return "暂无更新" }
         return date.formatted(date: .abbreviated, time: .shortened)
     }
 
@@ -2268,6 +2268,7 @@ private struct StatsView: View {
                 PerformanceDiagnostics.shared.workFinished("提取统计数据快照", start: snapshotStart)
             }
             guard let input = statisticsInputSnapshot else { return }
+            let needsDashboardRefresh = statisticsDashboardDataRevision != statisticsTaskKey.dataRevision
             let result = await Task.detached(priority: .userInitiated) {
                 let calculationStart = ProcessInfo.processInfo.systemUptime
                 let tagInput = input.tagStatisticsInput
@@ -2282,7 +2283,9 @@ private struct StatsView: View {
                     currentYear: calendar.component(.year, from: now),
                     calendar: calendar
                 )
-                let dashboard = StatisticsDashboardCalculator.summary(from: input)
+                let dashboard = needsDashboardRefresh
+                    ? StatisticsDashboardCalculator.summary(from: input)
+                    : nil
                 let calculationDuration = ProcessInfo.processInfo.systemUptime - calculationStart
                 return (summary, years, dashboard, calculationDuration)
             }.value
@@ -2293,8 +2296,10 @@ private struct StatsView: View {
             )
             tagStatisticsSummary = result.0
             tagStatisticsYearOptions = result.1
-            statisticsDashboardSummary = result.2
-            statisticsDashboardDataRevision = statisticsTaskKey.dataRevision
+            if let dashboard = result.2 {
+                statisticsDashboardSummary = dashboard
+                statisticsDashboardDataRevision = statisticsTaskKey.dataRevision
+            }
             isLoadingTagStatistics = false
         }
         .onReceive(NotificationCenter.default.publisher(for: .redFruitLibraryDidSave)) { _ in

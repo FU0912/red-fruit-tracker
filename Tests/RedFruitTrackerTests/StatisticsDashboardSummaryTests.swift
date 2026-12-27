@@ -86,12 +86,9 @@ final class StatisticsDashboardSummaryTests: XCTestCase {
         XCTAssertEqual(summary.count(for: .finished), 1)
         XCTAssertEqual(summary.count(for: .paused), 1)
         XCTAssertEqual(summary.count(for: .dropped), 1)
-        XCTAssertEqual(summary.lastUpdateAt, secondDate)
         XCTAssertEqual(
             summary.seasonChangeCount,
             SeasonChangeHistory.changes(from: snapshots).count
         )
     }
 }
-
-\n

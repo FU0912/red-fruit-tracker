@@ -104,13 +104,11 @@ struct StatisticsDashboardInput: Equatable, Sendable {
 struct StatisticsDashboardSummary: Equatable, Sendable {
     static let empty = StatisticsDashboardSummary(
         counts: [:],
-        seasonChangeCount: 0,
-        lastUpdateAt: nil
+        seasonChangeCount: 0
     )
 
     private let counts: [String: Int]
     let seasonChangeCount: Int
-    let lastUpdateAt: Date?
 
     func count(for filter: LibraryFilter) -> Int {
         counts[filter.rawValue, default: 0]
@@ -163,8 +161,7 @@ enum StatisticsDashboardCalculator {
 
         return StatisticsDashboardSummary(
             counts: counts,
-            seasonChangeCount: seasonChangeCount(from: input.snapshots),
-            lastUpdateAt: input.snapshots.map(\.capturedAt).max()
+            seasonChangeCount: seasonChangeCount(from: input.snapshots)
         )
     }
 
