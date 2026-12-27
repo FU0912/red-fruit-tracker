@@ -110,6 +110,11 @@ struct StatisticsDashboardSummary: Equatable, Sendable {
     private let counts: [String: Int]
     let seasonChangeCount: Int
 
+    init(counts: [String: Int], seasonChangeCount: Int) {
+        self.counts = counts
+        self.seasonChangeCount = seasonChangeCount
+    }
+
     func count(for filter: LibraryFilter) -> Int {
         counts[filter.rawValue, default: 0]
     }
