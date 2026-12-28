@@ -1939,6 +1939,7 @@ private struct StatsView: View {
 
     private enum StatisticsPage: Identifiable {
         case ranking
+        case characterRanking
         case appointments
         case filter(LibraryFilter)
         case seasonChanges
@@ -1946,6 +1947,7 @@ private struct StatsView: View {
         var performanceName: String {
             switch self {
             case .ranking: return "统计｜观看类型排行"
+            case .characterRanking: return "统计｜角色评分排行"
             case .appointments: return "统计｜预约与提醒"
             case .filter(let filter): return "统计｜\(filter.title)"
             case .seasonChanges: return "统计｜季集数变化记录"
@@ -1955,6 +1957,7 @@ private struct StatsView: View {
         var id: String {
             switch self {
             case .ranking: return "ranking"
+            case .characterRanking: return "characterRanking"
             case .appointments: return "appointments"
             case .filter(let filter): return "filter-\(filter.rawValue)"
             case .seasonChanges: return "seasonChanges"
@@ -2001,25 +2004,6 @@ private struct StatsView: View {
         isLoading: Bool
     ) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Button {
-                showStatisticsPage(.ranking)
-            } label: {
-                HStack {
-                    Text("观看类型")
-                        .font(.headline)
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                }
-                .frame(minHeight: AppLayout.minimumControlHeight)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("tag-statistics-ranking-link")
-            .accessibilityHint("打开所有观看类型的排行")
-
             tagStatisticsControls(yearOptions: yearOptions)
 
             Button {
@@ -2034,7 +2018,6 @@ private struct StatsView: View {
                             tagDistributionOverview(summary: summary)
                         }
                     }
-                    .allowsHitTesting(false)
                 }
                 .frame(maxWidth: .infinity)
                 .contentShape(Rectangle())
@@ -2147,6 +2130,23 @@ private struct StatsView: View {
 
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
                         ForEach(LibraryFilter.allCases.filter { $0 != .all }) { filter in
+                            if filter == .ratingRanking {
+                                Button {
+                                    showStatisticsPage(.characterRanking)
+                                } label: {
+                                    StatTile(
+                                        title: "角色评分排行",
+                                        value: isLoadingStatisticsDashboard
+                                            ? "…"
+                                            : "\(statisticsDashboardSummary.ratedCharacterCount)",
+                                        symbol: "person.text.rectangle"
+                                    )
+                                    .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }
+                                .accessibilityIdentifier("stats-character-rating-ranking")
+                            }
+
                             Button {
                                 showStatisticsPage(filter == .appointments ? .appointments : .filter(filter))
                             } label: {
@@ -2238,6 +2238,8 @@ private struct StatsView: View {
                             isLoading: isLoadingTagStatistics
                         )
                     }
+                case .characterRanking:
+                    CharacterRatingRankingView(onOpenSeries: onOpenSeries)
                 case .filter(let filter):
                     NavigationStack {
                         FilteredSeriesView(filter: filter)

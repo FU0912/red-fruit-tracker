@@ -6,6 +6,11 @@ import SwiftData
 import SwiftUI
 import UIKit
 
+private enum CharacterEditorFocus: Hashable {
+    case name(String)
+    case identity(String)
+}
+
 struct SeriesDetailView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.openURL) private var openURL
@@ -30,7 +35,12 @@ struct SeriesDetailView: View {
     @State private var personalSaveError: String?
     @State private var pendingBrowserFallbackURL: URL?
     @State private var isShowingSeriesEdit = false
-    @State private var expandedCharacterRoles = Set<String>()
+    @State private var isShowingCharacterAdd = false
+    @State private var expandedCharacterIDs = Set<String>()
+    @State private var characterIDToDelete: String?
+    @State private var characterNameDrafts: [String: String] = [:]
+    @State private var characterIdentityDrafts: [String: String] = [:]
+    @FocusState private var focusedCharacterField: CharacterEditorFocus?
     @State private var isShowingRelatedSeriesAdd = false
     @State private var isRefreshingSeries = false
     @State private var refreshReport: MetadataRefreshReport?
@@ -177,6 +187,27 @@ struct SeriesDetailView: View {
             EditSeriesView(series: series)
                 .performancePage("编辑作品｜\(series.title)")
         }
+        .sheet(isPresented: $isShowingCharacterAdd) {
+            AddCharacterReviewSheet { name, identity in
+                addCharacter(name: name, identity: identity, to: personalRecord)
+            }
+        }
+        .confirmationDialog(
+            "删除这个角色的评分与点评？",
+            isPresented: Binding(
+                get: { characterIDToDelete != nil },
+                set: { if !$0 { characterIDToDelete = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("删除角色", role: .destructive) {
+                if let characterIDToDelete {
+                    deleteCharacter(characterIDToDelete, from: personalRecord)
+                }
+                characterIDToDelete = nil
+            }
+            Button("取消", role: .cancel) { characterIDToDelete = nil }
+        }
         .metadataRefreshAlert(refreshReport, isPresented: Binding(
             get: { refreshReport != nil && scenePhase == .active },
             set: { if !$0 { refreshReport = nil } }
@@ -210,7 +241,12 @@ struct SeriesDetailView: View {
         }
         .onDisappear {
             copySuccessTask?.cancel()
+            commitCharacterDrafts(for: personalRecord)
             flushPersonalChanges()
+        }
+        .onChange(of: focusedCharacterField) { previous, current in
+            guard previous != current, let previous else { return }
+            commitCharacterDraft(previous, for: personalRecord)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { flushPersonalChanges() }
@@ -722,7 +758,7 @@ struct SeriesDetailView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("作品评价")
+                    Text("评分与点评")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.76))
 
@@ -733,6 +769,13 @@ struct SeriesDetailView: View {
                         commitPersonalRating(value, for: personalRecord)
                     }
                     characterRatingsSection(for: personalRecord)
+                    HStack {
+                        Text("作品总评")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.76))
+                        Spacer()
+                        characterMentionMenu(for: personalRecord)
+                    }
                     ReviewEditor(
                         initialText: personalRecord.review,
                         placeholder: "写下整部漫剧的感受",
@@ -966,82 +1009,237 @@ struct SeriesDetailView: View {
     }
 
     private func characterRatingsSection(for personal: PersonalRecord) -> some View {
-        let ratings = CharacterRatings.decode(personal.characterRatingsJSON)
+        let characters = CharacterRatings.decode(personal.characterRatingsJSON).visibleCharacters
         return VStack(alignment: .leading, spacing: 10) {
-            Text("角色评分（可选）")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.86))
+            HStack {
+                Text("角色评分与点评")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.86))
+                Spacer()
+                Button {
+                    isShowingCharacterAdd = true
+                } label: {
+                    Label("添加角色", systemImage: "plus.circle.fill")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(DetailTheme.accent)
+                .accessibilityIdentifier("add-character-review")
+            }
 
-            ForEach(CharacterRatingRole.allCases) { role in
-                characterRoleRow(role: role, ratings: ratings, personal: personal)
+            ForEach(characters) { character in
+                characterReviewRow(character, personal: personal)
             }
         }
     }
 
-    private func commitCharacterRating(
-        _ value: Double?,
-        for role: CharacterRatingRole,
-        dimension: CharacterRatingDimension,
-        personal: PersonalRecord
-    ) {
-        var ratings = CharacterRatings.decode(personal.characterRatingsJSON)
-        var roleRatings = ratings[role]
-        roleRatings[dimension] = value.map(RatingScale.normalized)
-        ratings[role] = roleRatings
-        personal.characterRatingsJSON = ratings.encodedJSON
-        personal.updatedAt = .now
-        savePersonalChanges()
-    }
-
-    private func characterRoleRow(
-        role: CharacterRatingRole,
-        ratings: CharacterRatings,
-        personal: PersonalRecord
-    ) -> some View {
-        let roleRatings = ratings[role]
-        return DisclosureGroup(isExpanded: roleExpansionBinding(for: role)) {
-            VStack(spacing: 8) {
-                ForEach(CharacterRatingDimension.allCases) { dimension in
-                    RatingScorePicker(
-                        title: dimension.title,
-                        initialRating: roleRatings[dimension],
-                        usesDarkAppearance: true,
-                        accessibilityIdentifier: "character-rating-\(role.rawValue)-\(dimension.rawValue)",
-                    ) { value in
-                        commitCharacterRating(value, for: role, dimension: dimension, personal: personal)
+    private func characterMentionMenu(for personal: PersonalRecord) -> some View {
+        let characters = CharacterRatings.decode(personal.characterRatingsJSON).visibleCharacters
+        return Menu {
+            if characters.isEmpty {
+                Text("先添加角色")
+            } else {
+                ForEach(characters) { character in
+                    Button("@\(character.name)") {
+                        NotificationCenter.default.post(
+                            name: .insertCharacterMention,
+                            object: nil,
+                            userInfo: [
+                                "name": character.name,
+                                "textViewAccessibilityIdentifier": "personal-review-input"
+                            ]
+                        )
                     }
                 }
             }
-            .padding(.top, 6)
+        } label: {
+            Label("@角色", systemImage: "at")
+                .font(.subheadline.weight(.medium))
+        }
+        .accessibilityIdentifier("personal-review-character-mention")
+    }
+
+    private func characterReviewRow(
+        _ character: CharacterReview,
+        personal: PersonalRecord
+    ) -> some View {
+        DisclosureGroup(isExpanded: characterExpansionBinding(for: character.id)) {
+            VStack(alignment: .leading, spacing: 10) {
+                TextField("角色名称", text: characterNameBinding(for: character))
+                    .focused($focusedCharacterField, equals: .name(character.id))
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("character-name-\(character.id)")
+
+                Menu {
+                    ForEach(CharacterIdentityPreset.allCases.filter { $0 != .custom }) { preset in
+                        Button(preset.title) {
+                            characterIdentityDrafts.removeValue(forKey: character.id)
+                            updateCharacter(character.id, personal: personal) { $0.identity = preset.title }
+                        }
+                    }
+                    Button("自定义身份") {
+                        characterIdentityDrafts[character.id] = ""
+                        updateCharacter(character.id, personal: personal) { $0.identity = "" }
+                    }
+                } label: {
+                    Label(character.identity.isEmpty ? "选择身份" : character.identity, systemImage: "tag")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(DetailTheme.accent)
+                }
+                .accessibilityIdentifier("character-identity-\(character.id)")
+
+                if character.identity.isEmpty || !CharacterIdentityPreset.allCases.contains(where: { $0.title == character.identity && $0 != .custom }) {
+                    TextField("自定义身份", text: characterIdentityBinding(for: character))
+                    .focused($focusedCharacterField, equals: .identity(character.id))
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("character-custom-identity-\(character.id)")
+                }
+
+                RatingScorePicker(
+                    title: "角色评分",
+                    initialRating: character.rating,
+                    usesDarkAppearance: true,
+                    accessibilityIdentifier: "character-rating-\(character.id)"
+                ) { value in
+                    updateCharacter(character.id, personal: personal) {
+                        $0.rating = value.map(RatingScale.normalized)
+                    }
+                }
+
+                ReviewEditor(
+                    initialText: character.review,
+                    placeholder: "写下这个角色的点评",
+                    accessibilityIdentifier: "character-review-\(character.id)",
+                    usesDarkAppearance: true,
+                    onCommit: { value in
+                        updateCharacter(character.id, personal: personal) { $0.review = value }
+                    }
+                )
+
+                Button("删除角色", systemImage: "trash", role: .destructive) {
+                    characterIDToDelete = character.id
+                }
+                .font(.footnote)
+            }
+            .padding(.top, 8)
         } label: {
             HStack(spacing: 8) {
-                Text(role.title)
-                Spacer(minLength: 8)
-                if roleRatings.hasRatings {
-                    Label("已评", systemImage: "checkmark.circle.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.green.opacity(0.95))
+                Text(character.name.isEmpty ? "未命名角色" : character.name)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                Text(character.identity.isEmpty ? "待选身份" : character.identity)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.78))
+                    .lineLimit(1)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.white.opacity(0.12), in: Capsule())
+                Spacer(minLength: 4)
+                if let rating = character.rating {
+                    Text(String(format: "%.1f", rating))
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundStyle(DetailTheme.accent)
                 }
             }
         }
         .tint(.white)
         .foregroundStyle(.white)
-        .padding(12)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
         .background(
-            roleRatings.hasRatings ? DetailTheme.accent.opacity(0.22) : DetailTheme.cell,
+            character.rating != nil || !character.review.isEmpty
+                ? DetailTheme.accent.opacity(0.2)
+                : DetailTheme.cell,
             in: RoundedRectangle(cornerRadius: 10, style: .continuous)
         )
-        .accessibilityIdentifier("character-rating-role-\(role.rawValue)")
+        .accessibilityIdentifier("character-review-entry-\(character.id)")
     }
 
-    private func roleExpansionBinding(for role: CharacterRatingRole) -> Binding<Bool> {
+    private func characterExpansionBinding(for id: String) -> Binding<Bool> {
         Binding(
-            get: { expandedCharacterRoles.contains(role.rawValue) },
+            get: { expandedCharacterIDs.contains(id) },
             set: { isExpanded in
-                if isExpanded { expandedCharacterRoles.insert(role.rawValue) }
-                else { expandedCharacterRoles.remove(role.rawValue) }
+                if isExpanded { expandedCharacterIDs.insert(id) }
+                else { expandedCharacterIDs.remove(id) }
             }
         )
+    }
+
+    private func characterNameBinding(for character: CharacterReview) -> Binding<String> {
+        Binding(
+            get: { characterNameDrafts[character.id] ?? character.name },
+            set: { characterNameDrafts[character.id] = $0 }
+        )
+    }
+
+    private func characterIdentityBinding(for character: CharacterReview) -> Binding<String> {
+        Binding(
+            get: { characterIdentityDrafts[character.id] ?? character.identity },
+            set: { characterIdentityDrafts[character.id] = $0 }
+        )
+    }
+
+    private func commitCharacterDraft(_ field: CharacterEditorFocus, for personal: PersonalRecord?) {
+        guard let personal else { return }
+        switch field {
+        case .name(let id):
+            guard let value = characterNameDrafts.removeValue(forKey: id) else { return }
+            updateCharacter(id, personal: personal) {
+                $0.name = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        case .identity(let id):
+            guard let value = characterIdentityDrafts.removeValue(forKey: id) else { return }
+            updateCharacter(id, personal: personal) {
+                $0.identity = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+    }
+
+    private func commitCharacterDrafts(for personal: PersonalRecord?) {
+        guard let personal else { return }
+        for id in Array(characterNameDrafts.keys) {
+            commitCharacterDraft(.name(id), for: personal)
+        }
+        for id in Array(characterIdentityDrafts.keys) {
+            commitCharacterDraft(.identity(id), for: personal)
+        }
+    }
+
+    private func addCharacter(name: String, identity: String, to personal: PersonalRecord?) {
+        guard let personal else { return }
+        var ratings = CharacterRatings.decode(personal.characterRatingsJSON)
+        ratings.migrateLegacyRolesIfNeeded()
+        let character = CharacterReview(name: name, identity: identity)
+        ratings.characters.append(character)
+        personal.characterRatingsJSON = ratings.encodedJSON
+        personal.updatedAt = .now
+        expandedCharacterIDs.insert(character.id)
+        savePersonalChanges()
+    }
+
+    private func updateCharacter(
+        _ id: String,
+        personal: PersonalRecord,
+        update: (inout CharacterReview) -> Void
+    ) {
+        var ratings = CharacterRatings.decode(personal.characterRatingsJSON)
+        ratings.migrateLegacyRolesIfNeeded()
+        guard let index = ratings.characters.firstIndex(where: { $0.id == id }) else { return }
+        update(&ratings.characters[index])
+        personal.characterRatingsJSON = ratings.encodedJSON
+        personal.updatedAt = .now
+        savePersonalChanges()
+    }
+
+    private func deleteCharacter(_ id: String, from personal: PersonalRecord?) {
+        guard let personal else { return }
+        var ratings = CharacterRatings.decode(personal.characterRatingsJSON)
+        ratings.migrateLegacyRolesIfNeeded()
+        ratings.characters.removeAll { $0.id == id }
+        personal.characterRatingsJSON = ratings.encodedJSON
+        personal.updatedAt = .now
+        expandedCharacterIDs.remove(id)
+        savePersonalChanges()
     }
 
     private func commitPersonalReview(_ value: String, for personal: PersonalRecord) {
@@ -2595,6 +2793,68 @@ private struct SectionTitle: View {
     }
 }
 
+private struct AddCharacterReviewSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let onAdd: (String, String) -> Void
+
+    @State private var name = ""
+    @State private var selectedIdentity: CharacterIdentityPreset = .maleLead
+    @State private var customIdentity = ""
+
+    private var resolvedIdentity: String {
+        selectedIdentity == .custom ? customIdentity.trimmingCharacters(in: .whitespacesAndNewlines) : selectedIdentity.title
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("角色") {
+                    TextField("角色名称", text: $name)
+                        .accessibilityIdentifier("new-character-name")
+
+                    Picker("身份标签", selection: $selectedIdentity) {
+                        ForEach(CharacterIdentityPreset.allCases) { identity in
+                            Text(identity.title).tag(identity)
+                        }
+                    }
+                    .accessibilityIdentifier("new-character-identity")
+
+                    if selectedIdentity == .custom {
+                        TextField("输入身份标签", text: $customIdentity)
+                            .accessibilityIdentifier("new-character-custom-identity")
+                    }
+                }
+                Section {
+                    Text("添加后可填写一个 0–10 分的总分和角色点评。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("添加角色")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("添加") {
+                        onAdd(
+                            name.trimmingCharacters(in: .whitespacesAndNewlines),
+                            resolvedIdentity
+                        )
+                        dismiss()
+                    }
+                    .disabled(
+                        name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || resolvedIdentity.isEmpty
+                    )
+                    .accessibilityIdentifier("save-character-review")
+                }
+            }
+        }
+    }
+}
+
 private struct ReviewEditor: View {
     let initialText: String
     let placeholder: String
@@ -2636,6 +2896,10 @@ private struct ReviewEditor: View {
                 .strokeBorder(usesDarkAppearance ? Color.white.opacity(0.28) : Color(uiColor: .separator), lineWidth: 0.5)
         }
     }
+}
+
+private extension Notification.Name {
+    static let insertCharacterMention = Notification.Name("RedFruitTracker.insertCharacterMention")
 }
 
 private struct ReviewTextView: UIViewRepresentable {
@@ -2704,8 +2968,10 @@ private struct ReviewTextView: UIViewRepresentable {
         weak var textView: UITextView?
         var lastCommittedText: String
         private var keyboardObserver: NSObjectProtocol?
+        private var mentionObserver: NSObjectProtocol?
         private var keyboardFrameInScreen: CGRect?
         private var hasScheduledCaretScroll = false
+        private var pendingMention: String?
 
         init(_ parent: ReviewTextView) {
             self.parent = parent
@@ -2720,10 +2986,31 @@ private struct ReviewTextView: UIViewRepresentable {
                 self.keyboardFrameInScreen = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
                 self.scheduleCaretScroll(textView, animated: true)
             }
+            mentionObserver = NotificationCenter.default.addObserver(
+                forName: .insertCharacterMention,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                guard let self,
+                      notification.userInfo?["textViewAccessibilityIdentifier"] as? String
+                        == self.parent.accessibilityIdentifier,
+                      let name = notification.userInfo?["name"] as? String else {
+                    return
+                }
+                self.pendingMention = "@\(name) "
+                guard let textView = self.textView else { return }
+                if !textView.isFirstResponder {
+                    let endOfText = (textView.text as NSString).length
+                    textView.selectedRange = NSRange(location: endOfText, length: 0)
+                    textView.becomeFirstResponder()
+                }
+                self.insertPendingMention(in: textView)
+            }
         }
 
         deinit {
             if let keyboardObserver { NotificationCenter.default.removeObserver(keyboardObserver) }
+            if let mentionObserver { NotificationCenter.default.removeObserver(mentionObserver) }
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {
@@ -2731,6 +3018,7 @@ private struct ReviewTextView: UIViewRepresentable {
             parent.isFocused = true
             parent.onEditingChanged(true)
             scrollCaretIntoView(textView, animated: true)
+            insertPendingMention(in: textView)
         }
 
         func textViewDidChange(_ textView: UITextView) {
@@ -2779,6 +3067,16 @@ private struct ReviewTextView: UIViewRepresentable {
                 guard let textView, textView.isFirstResponder else { return }
                 self.scrollCaretIntoView(textView, animated: animated)
             }
+        }
+
+        private func insertPendingMention(in textView: UITextView) {
+            guard textView.isFirstResponder, let mention = pendingMention else { return }
+            pendingMention = nil
+            let insertionRange = textView.selectedTextRange
+                ?? textView.textRange(from: textView.endOfDocument, to: textView.endOfDocument)
+            guard let insertionRange else { return }
+            textView.replace(insertionRange, withText: mention)
+            textViewDidChange(textView)
         }
 
         private func scrollCaretIntoView(_ textView: UITextView, animated: Bool) {

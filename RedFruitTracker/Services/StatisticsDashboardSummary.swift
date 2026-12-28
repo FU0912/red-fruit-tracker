@@ -16,6 +16,7 @@ struct StatisticsDashboardPersonalInput: Equatable, Sendable {
     let nextSeasonDate: Date?
     let followedAt: Date?
     let viewingStatusChangedAt: Date?
+    let characterRatingsJSON: String?
 }
 
 struct StatisticsDashboardSnapshotInput: Equatable, Sendable {
@@ -57,7 +58,8 @@ struct StatisticsDashboardInput: Equatable, Sendable {
                     followsUpdates: $0.followsUpdates,
                     nextSeasonDate: $0.nextSeasonDate,
                     followedAt: $0.followedAt,
-                    viewingStatusChangedAt: $0.viewingStatusChangedAt
+                    viewingStatusChangedAt: $0.viewingStatusChangedAt,
+                    characterRatingsJSON: $0.characterRatingsJSON
                 )
             },
             episodes: episodes.map {
@@ -104,15 +106,18 @@ struct StatisticsDashboardInput: Equatable, Sendable {
 struct StatisticsDashboardSummary: Equatable, Sendable {
     static let empty = StatisticsDashboardSummary(
         counts: [:],
-        seasonChangeCount: 0
+        seasonChangeCount: 0,
+        ratedCharacterCount: 0
     )
 
     private let counts: [String: Int]
     let seasonChangeCount: Int
+    let ratedCharacterCount: Int
 
-    init(counts: [String: Int], seasonChangeCount: Int) {
+    init(counts: [String: Int], seasonChangeCount: Int, ratedCharacterCount: Int) {
         self.counts = counts
         self.seasonChangeCount = seasonChangeCount
+        self.ratedCharacterCount = ratedCharacterCount
     }
 
     func count(for filter: LibraryFilter) -> Int {
@@ -166,7 +171,10 @@ enum StatisticsDashboardCalculator {
 
         return StatisticsDashboardSummary(
             counts: counts,
-            seasonChangeCount: seasonChangeCount(from: input.snapshots)
+            seasonChangeCount: seasonChangeCount(from: input.snapshots),
+            ratedCharacterCount: input.personalRecords.reduce(into: 0) { count, personal in
+                count += CharacterRatings.decode(personal.characterRatingsJSON).ratedCharacters.count
+            }
         )
     }
 

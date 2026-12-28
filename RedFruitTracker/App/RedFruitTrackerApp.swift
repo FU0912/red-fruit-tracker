@@ -122,6 +122,24 @@ struct RedFruitTrackerApp: App {
         personal.followedAt = .now
         personal.myRating = 8
         personal.review = "节奏明快，设定很有趣。"
+        var characterRatings = CharacterRatings()
+        characterRatings.characters = [
+            CharacterReview(
+                id: "ui-fixture-male-lead",
+                name: "沈无涯",
+                identity: "男主",
+                rating: 8.4,
+                review: "成长线完整。"
+            ),
+            CharacterReview(
+                id: "ui-fixture-female-lead",
+                name: "苏沐",
+                identity: "女主",
+                rating: 9.2,
+                review: "人设有记忆点。"
+            )
+        ]
+        personal.characterRatingsJSON = characterRatings.encodedJSON
         context.insert(personal)
 
         for index in 2...5 {

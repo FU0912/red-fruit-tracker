@@ -809,6 +809,81 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertNil(RatingPresentation.personalText(nil))
     }
 
+    func testLegacyCharacterRatingsConvertToOverallScoresAndKeepFourDimensions() throws {
+        let oldJSON = """
+        {
+          "maleLead": {
+            "appearance": 8.0,
+            "styling": 6.0,
+            "personality": 9.0,
+            "performance": 7.0
+          },
+          "femaleLead": {
+            "appearance": 9.0,
+            "styling": 8.0,
+            "personality": null,
+            "performance": 9.0
+          },
+          "femaleSupporting": {}
+        }
+        """
+        let ratings = CharacterRatings.decode(oldJSON)
+        let converted = ratings.visibleCharacters
+
+        XCTAssertEqual(converted.map(\.name), ["男主", "女主"])
+        XCTAssertEqual(converted.map(\.identity), ["男主", "女主"])
+        XCTAssertEqual(converted[0].rating, 7.5)
+        XCTAssertEqual(converted[0].legacyRatings?.appearance, 8.0)
+        XCTAssertEqual(converted[0].legacyRatings?.styling, 6.0)
+        XCTAssertEqual(converted[0].legacyRatings?.personality, 9.0)
+        XCTAssertEqual(converted[0].legacyRatings?.performance, 7.0)
+        XCTAssertEqual(converted[1].rating, 8.7)
+
+        var migrated = ratings
+        migrated.migrateLegacyRolesIfNeeded()
+        migrated.characters[0].name = "旧男主记录"
+        migrated.characters.append(CharacterReview(
+            name: "新角色",
+            identity: "NPC",
+            rating: 9.0,
+            review: "这段剧情里帮了主角。"
+        ))
+        let encoded = try XCTUnwrap(migrated.encodedJSON)
+        let restored = CharacterRatings.decode(encoded)
+
+        XCTAssertEqual(restored.visibleCharacters.map(\.name), ["旧男主记录", "女主", "新角色"])
+        XCTAssertEqual(restored.visibleCharacters[0].rating, 7.5)
+        XCTAssertEqual(restored.maleLead, ratings.maleLead)
+        XCTAssertEqual(restored.femaleLead, ratings.femaleLead)
+        XCTAssertEqual(restored.femaleSupporting, ratings.femaleSupporting)
+        XCTAssertEqual(restored.ratedCharacters.count, 3)
+    }
+
+    func testDeletingAllConvertedLegacyEntriesDoesNotResurfaceThem() {
+        let oldJSON = #"{"maleLead":{"appearance":8.0}}"#
+        var ratings = CharacterRatings.decode(oldJSON)
+        ratings.migrateLegacyRolesIfNeeded()
+        ratings.characters.removeAll()
+
+        let restored = CharacterRatings.decode(ratings.encodedJSON)
+        XCTAssertTrue(restored.visibleCharacters.isEmpty)
+        XCTAssertEqual(restored.maleLead.appearance, 8.0)
+    }
+
+    func testCharacterRatingsCanStoreMultipleIdentitiesAndUnratedEntries() {
+        var ratings = CharacterRatings()
+        ratings.characters = [
+            CharacterReview(name: "主角", identity: "男主", rating: 8.5),
+            CharacterReview(name: "NPC", identity: "NPC", review: "关键时刻出现。")
+        ]
+
+        let restored = CharacterRatings.decode(ratings.encodedJSON)
+
+        XCTAssertEqual(restored.visibleCharacters.map(\.identity), ["男主", "NPC"])
+        XCTAssertEqual(restored.ratedCharacters.map(\.name), ["主角"])
+        XCTAssertEqual(restored.ratedCharacters.first?.rating, 8.5)
+    }
+
     func testRatingScaleUsesTenPointTenthStepAndMigratesLegacyStars() {
         XCTAssertEqual(RatingScale.normalized(8.24), 8.2)
         XCTAssertEqual(RatingScale.normalized(8.26), 8.3)

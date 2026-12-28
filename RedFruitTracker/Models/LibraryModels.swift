@@ -852,12 +852,134 @@ struct CharacterRoleRatings: Codable, Equatable, Sendable {
     var hasRatings: Bool {
         appearance != nil || styling != nil || personality != nil || performance != nil
     }
+
+    var averageRating: Double? {
+        let values = [
+            appearance,
+            styling,
+            personality,
+            performance
+        ].compactMap { $0 }
+        guard !values.isEmpty else { return nil }
+        return RatingScale.normalized(values.reduce(0, +) / Double(values.count))
+    }
+}
+
+enum CharacterIdentityPreset: String, CaseIterable, Identifiable, Codable, Sendable {
+    case maleLead
+    case femaleLead
+    case maleSupporting
+    case femaleSupporting
+    case harem
+    case npc
+    case other
+    case custom
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .maleLead: return "男主"
+        case .femaleLead: return "女主"
+        case .maleSupporting: return "男配"
+        case .femaleSupporting: return "女配"
+        case .harem: return "后宫"
+        case .npc: return "NPC"
+        case .other: return "其他"
+        case .custom: return "自定义"
+        }
+    }
+}
+
+struct CharacterReview: Codable, Equatable, Identifiable, Sendable {
+    var id: String
+    var name: String
+    var identity: String
+    var rating: Double?
+    var review: String
+    var legacyRatings: CharacterRoleRatings?
+
+    init(
+        id: String = UUID().uuidString,
+        name: String,
+        identity: String,
+        rating: Double? = nil,
+        review: String = "",
+        legacyRatings: CharacterRoleRatings? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.identity = identity
+        self.rating = rating
+        self.review = review
+        self.legacyRatings = legacyRatings
+    }
 }
 
 struct CharacterRatings: Codable, Equatable, Sendable {
     var maleLead = CharacterRoleRatings()
     var femaleLead = CharacterRoleRatings()
     var femaleSupporting = CharacterRoleRatings()
+    var characters: [CharacterReview] = []
+    var didMigrateLegacyRoles = false
+
+    private enum CodingKeys: String, CodingKey {
+        case maleLead
+        case femaleLead
+        case femaleSupporting
+        case characters
+        case didMigrateLegacyRoles
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        maleLead = try container.decodeIfPresent(CharacterRoleRatings.self, forKey: .maleLead) ?? CharacterRoleRatings()
+        femaleLead = try container.decodeIfPresent(CharacterRoleRatings.self, forKey: .femaleLead) ?? CharacterRoleRatings()
+        femaleSupporting = try container.decodeIfPresent(CharacterRoleRatings.self, forKey: .femaleSupporting) ?? CharacterRoleRatings()
+        characters = try container.decodeIfPresent([CharacterReview].self, forKey: .characters) ?? []
+        didMigrateLegacyRoles = try container.decodeIfPresent(Bool.self, forKey: .didMigrateLegacyRoles) ?? false
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(maleLead, forKey: .maleLead)
+        try container.encode(femaleLead, forKey: .femaleLead)
+        try container.encode(femaleSupporting, forKey: .femaleSupporting)
+        try container.encode(characters, forKey: .characters)
+        try container.encode(didMigrateLegacyRoles, forKey: .didMigrateLegacyRoles)
+    }
+
+    var visibleCharacters: [CharacterReview] {
+        guard !didMigrateLegacyRoles else { return characters }
+        return characters + legacyCharacters
+    }
+
+    var ratedCharacters: [CharacterReview] {
+        visibleCharacters.filter { $0.rating != nil }
+    }
+
+    mutating func migrateLegacyRolesIfNeeded() {
+        guard !didMigrateLegacyRoles else { return }
+        let existingIDs = Set(characters.map(\.id))
+        characters.append(contentsOf: legacyCharacters.filter { !existingIDs.contains($0.id) })
+        didMigrateLegacyRoles = true
+    }
+
+    private var legacyCharacters: [CharacterReview] {
+        CharacterRatingRole.allCases.compactMap { role in
+            let oldRatings = self[role]
+            guard oldRatings.hasRatings else { return nil }
+            return CharacterReview(
+                id: "legacy-\(role.rawValue)",
+                name: role.title,
+                identity: role.title,
+                rating: oldRatings.averageRating,
+                legacyRatings: oldRatings
+            )
+        }
+    }
 
     subscript(_ role: CharacterRatingRole) -> CharacterRoleRatings {
         get {
@@ -885,7 +1007,11 @@ struct CharacterRatings: Codable, Equatable, Sendable {
     }
 
     var encodedJSON: String? {
-        guard maleLead.hasRatings || femaleLead.hasRatings || femaleSupporting.hasRatings,
+        guard maleLead.hasRatings
+            || femaleLead.hasRatings
+            || femaleSupporting.hasRatings
+            || !characters.isEmpty
+            || didMigrateLegacyRoles,
               let data = try? JSONEncoder().encode(self) else {
             return nil
         }

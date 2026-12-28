@@ -32,9 +32,20 @@ final class StatisticsDashboardSummaryTests: XCTestCase {
         completedPersonal.myRating = 8.5
         completedPersonal.followsUpdates = true
         completedPersonal.nextSeasonDate = Date(timeIntervalSince1970: 1_800_000_000)
+        var completedCharacters = CharacterRatings()
+        completedCharacters.characters = [
+            CharacterReview(name: "男主", identity: "男主", rating: 8.0),
+            CharacterReview(name: "NPC", identity: "NPC", review: "未评分角色不进排行。")
+        ]
+        completedPersonal.characterRatingsJSON = completedCharacters.encodedJSON
 
         let ongoingPersonal = PersonalRecord(sourceSeriesID: "ongoing")
         ongoingPersonal.localShelfState = ShelfState.watching.rawValue
+        var ongoingCharacters = CharacterRatings()
+        ongoingCharacters.characters = [
+            CharacterReview(name: "女主", identity: "女主", rating: 9.0)
+        ]
+        ongoingPersonal.characterRatingsJSON = ongoingCharacters.encodedJSON
 
         let pausedPersonal = PersonalRecord(sourceSeriesID: "paused")
         pausedPersonal.localShelfState = ShelfState.paused.rawValue
@@ -86,6 +97,7 @@ final class StatisticsDashboardSummaryTests: XCTestCase {
         XCTAssertEqual(summary.count(for: .finished), 1)
         XCTAssertEqual(summary.count(for: .paused), 1)
         XCTAssertEqual(summary.count(for: .dropped), 1)
+        XCTAssertEqual(summary.ratedCharacterCount, 2)
         XCTAssertEqual(
             summary.seasonChangeCount,
             SeasonChangeHistory.changes(from: snapshots).count

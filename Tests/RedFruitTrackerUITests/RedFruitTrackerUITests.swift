@@ -18,7 +18,7 @@ final class RedFruitTrackerUITests: XCTestCase {
         start.tap()
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
         app.tabBars.buttons["统计"].tap()
-        XCTAssertTrue(app.buttons["tag-statistics-ranking-link"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["tag-statistics-overview-link"].waitForExistence(timeout: 5))
         app.tabBars.buttons["书架"].tap()
         menu.tap()
         diagnostics.tap()
@@ -350,26 +350,66 @@ final class RedFruitTrackerUITests: XCTestCase {
         XCTAssertEqual((yearMenu.value as? String)?.replacingOccurrences(of: ",", with: ""), "\(currentYear)年")
     }
 
-    func testTagRankingOpensFromTitleAndChart() {
+    func testTagRankingOpensFromChart() {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing", "--ui-testing-fixture"]
         app.launch()
 
         app.tabBars.buttons["统计"].tap()
-        let title = app.buttons["tag-statistics-ranking-link"]
-        XCTAssertTrue(title.waitForExistence(timeout: 5))
-        title.tap()
-
         let ranking = app.navigationBars["观看类型排行"]
-        XCTAssertTrue(ranking.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["tag-ranking-测试"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["tag-ranking-测试"].label.contains("%"))
-        ranking.buttons["返回"].tap()
-
         let chart = app.buttons["tag-statistics-overview-link"]
         XCTAssertTrue(chart.waitForExistence(timeout: 5))
         chart.tap()
         XCTAssertTrue(ranking.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["tag-ranking-测试"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["tag-ranking-测试"].label.contains("%"))
+    }
+
+    func testCharacterRatingsCanBeAddedMentionedAndRankedByIdentity() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--ui-testing-fixture"]
+        app.launch()
+
+        let card = app.buttons["series-card-ui-fixture-series"]
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        card.tap()
+
+        let addCharacter = app.buttons["add-character-review"]
+        for _ in 0..<5 where !addCharacter.exists { app.swipeUp() }
+        XCTAssertTrue(addCharacter.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any)["character-rating-role-maleLead"].exists)
+        addCharacter.tap()
+
+        let name = app.textFields["new-character-name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 3))
+        name.tap()
+        name.typeText("林月")
+        app.buttons["save-character-review"].tap()
+        XCTAssertTrue(app.staticTexts["林月"].waitForExistence(timeout: 5))
+
+        let mentionMenu = app.buttons["personal-review-character-mention"]
+        XCTAssertTrue(mentionMenu.waitForExistence(timeout: 5))
+        mentionMenu.tap()
+        let mention = app.buttons["@林月"]
+        XCTAssertTrue(mention.waitForExistence(timeout: 3))
+        mention.tap()
+        let totalReview = app.textViews["personal-review-input"]
+        XCTAssertTrue((totalReview.value as? String)?.contains("@林月") == true)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        app.tabBars.buttons["统计"].tap()
+        let rankingEntry = app.buttons["stats-character-rating-ranking"]
+        XCTAssertTrue(rankingEntry.waitForExistence(timeout: 5))
+        rankingEntry.tap()
+        XCTAssertTrue(app.navigationBars["角色评分排行"].waitForExistence(timeout: 5))
+
+        let identityFilter = app.buttons["character-rating-identity-filter"]
+        XCTAssertTrue(identityFilter.waitForExistence(timeout: 5))
+        identityFilter.tap()
+        app.buttons["女主"].tap()
+        XCTAssertTrue(app.buttons["character-rating-result-ui-fixture-series-ui-fixture-female-lead"]
+            .waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["character-rating-result-ui-fixture-series-ui-fixture-male-lead"].exists)
     }
 
     func testAppointmentDateSelectionCanBeConfirmedWithoutFollowToggle() {
