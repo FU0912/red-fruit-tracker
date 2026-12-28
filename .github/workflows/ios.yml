@@ -40,6 +40,7 @@ on:
         options:
           - macos-15
           - macos-26
+          - macos-15-intel
       publish_release:
         description: Publish the unsigned IPA as a GitHub prerelease
         required: false
