@@ -449,17 +449,16 @@ final class RedFruitTrackerUITests: XCTestCase {
         let name = app.textFields["character-name-ui-fixture-male-lead"]
         for _ in 0..<5 where !name.isHittable { app.swipeUp() }
         XCTAssertTrue(name.isHittable)
+        let action = app.buttons["revealed-delete-character"]
+        XCTAssertFalse(action.exists)
         let start = name.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
         let end = start.withOffset(CGVector(dx: 130, dy: 0))
         start.press(forDuration: 0.05, thenDragTo: end)
 
-        let action = app.buttons["revealed-delete-character"]
         XCTAssertTrue(action.waitForExistence(timeout: 5))
         XCTAssertTrue(name.exists)
         action.tap()
-        let confirm = app.buttons.matching(NSPredicate(
-            format: "label == %@ AND identifier != %@", "删除角色", "revealed-delete-character"
-        )).firstMatch
+        let confirm = app.buttons["confirm-delete-character"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         confirm.tap()
         XCTAssertTrue(name.waitForNonExistence(timeout: 5))

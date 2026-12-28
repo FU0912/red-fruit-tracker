@@ -40,18 +40,20 @@ struct CharacterReviewSwipeRow<Content: View>: View {
             .contentShape(Rectangle())
             .offset(x: dragOffset ?? (isRevealed ? actionWidth : 0))
             .background(alignment: .leading) {
-                Button(action: onDelete) {
-                    Label("删除角色", systemImage: "trash")
-                        .labelStyle(.iconOnly)
-                        .frame(width: actionWidth)
-                        .frame(maxHeight: .infinity)
-                        .foregroundStyle(.white)
-                        .background(Color.red)
+                if isRevealed || dragOffset != nil {
+                    Button(action: onDelete) {
+                        Label("删除角色", systemImage: "trash")
+                            .labelStyle(.iconOnly)
+                            .frame(width: actionWidth)
+                            .frame(maxHeight: .infinity)
+                            .foregroundStyle(.white)
+                            .background(Color.red)
+                    }
+                    .buttonStyle(.plain)
+                    .allowsHitTesting(isRevealed)
+                    .accessibilityHidden(!isRevealed)
+                    .accessibilityIdentifier("revealed-delete-character")
                 }
-                .buttonStyle(.plain)
-                .allowsHitTesting(isRevealed)
-                .accessibilityHidden(!isRevealed)
-                .accessibilityIdentifier("revealed-delete-character")
             }
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .background {

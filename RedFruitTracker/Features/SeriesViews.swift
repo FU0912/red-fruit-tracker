@@ -202,6 +202,7 @@ struct SeriesDetailView: View {
                 }
                 characterIDToDelete = nil
             }
+            .accessibilityIdentifier("confirm-delete-character")
             Button("取消", role: .cancel) { characterIDToDelete = nil }
         }
         .metadataRefreshAlert(refreshReport, isPresented: Binding(
