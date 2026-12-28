@@ -68,18 +68,27 @@ jobs:
       - name: Cache XcodeGen
         uses: actions/cache@v4
         with:
-          path: /opt/homebrew/Cellar/xcodegen/2.49.0
+          path: |
+            /opt/homebrew/Cellar/xcodegen/2.49.0
+            /usr/local/Cellar/xcodegen/2.49.0
           key: xcodegen-2.49.0-${{ inputs.macos_runner || 'macos-15' }}
 
       - name: Install XcodeGen
         run: |
-          cached_xcodegen="/opt/homebrew/Cellar/xcodegen/2.49.0/bin/xcodegen"
-          if [ -x "$cached_xcodegen" ]; then
+          cached_xcodegen=""
+          for candidate in "/opt/homebrew/Cellar/xcodegen/2.49.0/bin/xcodegen" "/usr/local/Cellar/xcodegen/2.49.0/bin/xcodegen"; do
+            if [ -x "$candidate" ]; then
+              cached_xcodegen="$candidate"
+              break
+            fi
+          done
+
+          if [ -n "$cached_xcodegen" ]; then
             cached_xcodegen_bin="$(dirname "$cached_xcodegen")"
             export PATH="$cached_xcodegen_bin:$PATH"
             echo "$cached_xcodegen_bin" >> "$GITHUB_PATH"
           elif ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           fi
           xcodegen --version
 
