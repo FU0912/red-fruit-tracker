@@ -390,7 +390,12 @@ final class RedFruitTrackerUITests: XCTestCase {
         name.typeText("Luna\n")
         XCTAssertEqual(name.value as? String, "Luna")
 
+        let characterRow = app.otherElements["character-review-entry-\(characterID)"]
+        XCTAssertTrue(characterRow.waitForExistence(timeout: 5))
+        characterRow.tap()
+
         let characterReview = app.textViews["character-review-\(characterID)"]
+        XCTAssertTrue(characterReview.waitForExistence(timeout: 5))
         XCTAssertTrue(characterReview.isHittable)
         characterReview.tap()
         characterReview.typeText("@")
@@ -437,7 +442,7 @@ final class RedFruitTrackerUITests: XCTestCase {
         XCTAssertTrue(rankingEntry.waitForExistence(timeout: 5))
     }
 
-    func testCharacterRowCanBeSwipedRightToConfirmDeletion() {
+    func testCharacterRowCanBeSwipedLeftToConfirmDeletion() {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing", "--ui-testing-fixture"]
         app.launch()
@@ -451,8 +456,8 @@ final class RedFruitTrackerUITests: XCTestCase {
         XCTAssertTrue(name.isHittable)
         let action = app.buttons["revealed-delete-character"]
         XCTAssertFalse(action.exists)
-        let start = name.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
-        let end = start.withOffset(CGVector(dx: 130, dy: 0))
+        let start = name.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
+        let end = start.withOffset(CGVector(dx: -130, dy: 0))
         start.press(forDuration: 0.05, thenDragTo: end)
 
         XCTAssertTrue(action.waitForExistence(timeout: 5))

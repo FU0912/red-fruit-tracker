@@ -159,7 +159,7 @@ jobs:
               -parallel-testing-enabled NO \
               "-only-testing:RedFruitTrackerTests/LibraryModelTests/testCharacterRatingsCanStoreMultipleIdentitiesAndUnratedEntries" \
               "-only-testing:RedFruitTrackerUITests/RedFruitTrackerUITests/testCharacterRatingsCanBeAddedMentionedAndRankedByIdentity" \
-              "-only-testing:RedFruitTrackerUITests/RedFruitTrackerUITests/testCharacterRowCanBeSwipedRightToConfirmDeletion" \
+              "-only-testing:RedFruitTrackerUITests/RedFruitTrackerUITests/testCharacterRowCanBeSwipedLeftToConfirmDeletion" \
               | tee xcodebuild-test.log || test_status=$?
           elif [ "${{ inputs.startup_compat_only }}" = "true" ]; then
             xcodebuild test \
