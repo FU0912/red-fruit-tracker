@@ -33,6 +33,13 @@ on:
         required: false
         default: false
         type: boolean
+      macos_runner:
+        description: macOS runner image for manual builds
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
       publish_release:
         description: Publish the unsigned IPA as a GitHub prerelease
         required: false
@@ -44,7 +51,7 @@ permissions:
 
 jobs:
   simulator:
-    runs-on: macos-15
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
 
     steps:
       - name: Check out source
@@ -61,7 +68,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/homebrew/Cellar/xcodegen/2.49.0
-          key: xcodegen-2.49.0-macos-15
+          key: xcodegen-2.49.0-${{ inputs.macos_runner || 'macos-15' }}
 
       - name: Install XcodeGen
         run: |
