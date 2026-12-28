@@ -35,8 +35,8 @@ struct SeriesDetailView: View {
     @State private var personalSaveError: String?
     @State private var pendingBrowserFallbackURL: URL?
     @State private var isShowingSeriesEdit = false
-    @State private var isShowingCharacterAdd = false
-    @State private var expandedCharacterIDs = Set<String>()
+    @State private var revealedCharacterID: String?
+    @State private var reviewMentions = ReviewMentionSession()
     @State private var characterIDToDelete: String?
     @State private var characterNameDrafts: [String: String] = [:]
     @State private var characterIdentityDrafts: [String: String] = [:]
@@ -112,6 +112,7 @@ struct SeriesDetailView: View {
         .performancePage(performancePage)
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.interactively)
+        .reviewMentionSuggestions(reviewMentions)
         .background(DetailTheme.background.ignoresSafeArea())
         .background(InteractiveBackGestureEnabler())
         .navigationTitle("")
@@ -186,11 +187,6 @@ struct SeriesDetailView: View {
         .sheet(isPresented: $isShowingSeriesEdit) {
             EditSeriesView(series: series)
                 .performancePage("编辑作品｜\(series.title)")
-        }
-        .sheet(isPresented: $isShowingCharacterAdd) {
-            AddCharacterReviewSheet { name, identity in
-                addCharacter(name: name, identity: identity, to: personalRecord)
-            }
         }
         .confirmationDialog(
             "删除这个角色的评分与点评？",
@@ -768,19 +764,18 @@ struct SeriesDetailView: View {
                     ) { value in
                         commitPersonalRating(value, for: personalRecord)
                     }
-                    characterRatingsSection(for: personalRecord)
-                    HStack {
-                        Text("作品总评")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.76))
-                        Spacer()
-                        characterMentionMenu(for: personalRecord)
-                    }
+                    let characters = CharacterRatings.decode(personalRecord.characterRatingsJSON).visibleCharacters
+                    characterRatingsSection(characters, for: personalRecord)
+                    Text("作品总评")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.76))
                     ReviewEditor(
                         initialText: personalRecord.review,
                         placeholder: "写下整部漫剧的感受",
                         accessibilityIdentifier: "personal-review-input",
                         usesDarkAppearance: true,
+                        characters: characters,
+                        mentionSession: reviewMentions,
                         onCommit: { value in
                             commitPersonalReview(value, for: personalRecord)
                         }
@@ -1008,19 +1003,20 @@ struct SeriesDetailView: View {
         savePersonalChanges()
     }
 
-    private func characterRatingsSection(for personal: PersonalRecord) -> some View {
-        let characters = CharacterRatings.decode(personal.characterRatingsJSON).visibleCharacters
-        return VStack(alignment: .leading, spacing: 10) {
+    private func characterRatingsSection(_ characters: [CharacterReview], for personal: PersonalRecord) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("角色评分与点评")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.86))
                 Spacer()
                 Button {
-                    isShowingCharacterAdd = true
+                    revealedCharacterID = nil
+                    addCharacter(to: personal)
                 } label: {
                     Label("添加角色", systemImage: "plus.circle.fill")
                         .font(.subheadline.weight(.semibold))
+                        .frame(minHeight: 44)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(DetailTheme.accent)
@@ -1028,82 +1024,53 @@ struct SeriesDetailView: View {
             }
 
             ForEach(characters) { character in
-                characterReviewRow(character, personal: personal)
+                characterReviewRow(character, personal: personal, characters: characters)
             }
         }
-    }
-
-    private func characterMentionMenu(for personal: PersonalRecord) -> some View {
-        let characters = CharacterRatings.decode(personal.characterRatingsJSON).visibleCharacters
-        return Menu {
-            if characters.isEmpty {
-                Text("先添加角色")
-            } else {
-                ForEach(characters) { character in
-                    Button("@\(character.name)") {
-                        NotificationCenter.default.post(
-                            name: .insertCharacterMention,
-                            object: nil,
-                            userInfo: [
-                                "name": character.name,
-                                "textViewAccessibilityIdentifier": "personal-review-input"
-                            ]
-                        )
-                    }
-                }
-            }
-        } label: {
-            Label("@角色", systemImage: "at")
-                .font(.subheadline.weight(.medium))
-        }
-        .accessibilityIdentifier("personal-review-character-mention")
     }
 
     private func characterReviewRow(
         _ character: CharacterReview,
-        personal: PersonalRecord
+        personal: PersonalRecord,
+        characters: [CharacterReview]
     ) -> some View {
-        DisclosureGroup(isExpanded: characterExpansionBinding(for: character.id)) {
-            VStack(alignment: .leading, spacing: 10) {
-                TextField("角色名称", text: characterNameBinding(for: character))
-                    .focused($focusedCharacterField, equals: .name(character.id))
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityIdentifier("character-name-\(character.id)")
-
-                Menu {
-                    ForEach(CharacterIdentityPreset.allCases.filter { $0 != .custom }) { preset in
-                        Button(preset.title) {
-                            characterIdentityDrafts.removeValue(forKey: character.id)
-                            updateCharacter(character.id, personal: personal) { $0.identity = preset.title }
-                        }
+        CharacterReviewSwipeRow(
+            isRevealed: Binding(
+                get: { revealedCharacterID == character.id },
+                set: { reveal in
+                    if reveal {
+                        revealedCharacterID = character.id
+                    } else if revealedCharacterID == character.id {
+                        revealedCharacterID = nil
                     }
-                    Button("自定义身份") {
-                        characterIdentityDrafts[character.id] = ""
-                        updateCharacter(character.id, personal: personal) { $0.identity = "" }
-                    }
-                } label: {
-                    Label(character.identity.isEmpty ? "选择身份" : character.identity, systemImage: "tag")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(DetailTheme.accent)
                 }
-                .accessibilityIdentifier("character-identity-\(character.id)")
+            ),
+            onDelete: { characterIDToDelete = character.id }
+        ) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    CharacterIdentityAvatar(identity: character.identity)
 
-                if character.identity.isEmpty || !CharacterIdentityPreset.allCases.contains(where: { $0.title == character.identity && $0 != .custom }) {
-                    TextField("自定义身份", text: characterIdentityBinding(for: character))
-                    .focused($focusedCharacterField, equals: .identity(character.id))
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityIdentifier("character-custom-identity-\(character.id)")
-                }
+                    TextField("角色名称", text: characterNameBinding(for: character))
+                        .font(.subheadline.weight(.semibold))
+                        .focused($focusedCharacterField, equals: .name(character.id))
+                        .frame(minWidth: 42, minHeight: 44)
+                        .accessibilityIdentifier("character-name-\(character.id)")
+                        .submitLabel(.done)
+                        .onSubmit { focusedCharacterField = nil }
 
-                RatingScorePicker(
-                    title: "角色评分",
-                    initialRating: character.rating,
-                    usesDarkAppearance: true,
-                    accessibilityIdentifier: "character-rating-\(character.id)"
-                ) { value in
-                    updateCharacter(character.id, personal: personal) {
-                        $0.rating = value.map(RatingScale.normalized)
+                    characterIdentityControl(for: character, personal: personal)
+                        .frame(width: 84)
+
+                    RatingScorePicker(
+                        initialRating: character.rating,
+                        usesDarkAppearance: true,
+                        accessibilityIdentifier: "character-rating-\(character.id)",
+                        isCompact: true
+                    ) { value in
+                        updateCharacter(character.id, personal: personal) { $0.rating = value }
                     }
+                    .frame(width: 82)
                 }
 
                 ReviewEditor(
@@ -1111,58 +1078,63 @@ struct SeriesDetailView: View {
                     placeholder: "写下这个角色的点评",
                     accessibilityIdentifier: "character-review-\(character.id)",
                     usesDarkAppearance: true,
+                    minimumLines: 1,
+                    characters: characters,
+                    mentionSession: reviewMentions,
                     onCommit: { value in
                         updateCharacter(character.id, personal: personal) { $0.review = value }
                     }
                 )
-
-                Button("删除角色", systemImage: "trash", role: .destructive) {
-                    characterIDToDelete = character.id
-                }
-                .font(.footnote)
             }
-            .padding(.top, 8)
-        } label: {
-            HStack(spacing: 8) {
-                Text(character.name.isEmpty ? "未命名角色" : character.name)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                Text(character.identity.isEmpty ? "待选身份" : character.identity)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.78))
-                    .lineLimit(1)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Color.white.opacity(0.12), in: Capsule())
-                Spacer(minLength: 4)
-                if let rating = character.rating {
-                    Text(String(format: "%.1f", rating))
-                        .font(.caption.weight(.bold).monospacedDigit())
-                        .foregroundStyle(DetailTheme.accent)
-                }
-            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                character.rating != nil || !character.review.isEmpty
+                    ? DetailTheme.markedCharacterCell
+                    : DetailTheme.characterCell
+            )
         }
-        .tint(.white)
-        .foregroundStyle(.white)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(
-            character.rating != nil || !character.review.isEmpty
-                ? DetailTheme.accent.opacity(0.2)
-                : DetailTheme.cell,
-            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-        )
         .accessibilityIdentifier("character-review-entry-\(character.id)")
     }
 
-    private func characterExpansionBinding(for id: String) -> Binding<Bool> {
-        Binding(
-            get: { expandedCharacterIDs.contains(id) },
-            set: { isExpanded in
-                if isExpanded { expandedCharacterIDs.insert(id) }
-                else { expandedCharacterIDs.remove(id) }
+    @ViewBuilder
+    private func characterIdentityControl(for character: CharacterReview, personal: PersonalRecord) -> some View {
+        if characterIdentityDrafts[character.id] != nil {
+            TextField("自定义", text: characterIdentityBinding(for: character))
+                .font(.subheadline)
+                .focused($focusedCharacterField, equals: .identity(character.id))
+                .frame(minHeight: 44)
+                .submitLabel(.done)
+                .onAppear { focusedCharacterField = .identity(character.id) }
+                .onSubmit { focusedCharacterField = nil }
+                .accessibilityIdentifier("character-custom-identity-\(character.id)")
+        } else {
+            Menu {
+                ForEach(CharacterIdentityPreset.allCases.filter { $0 != .custom }) { preset in
+                    Button(preset.title) {
+                        updateCharacter(character.id, personal: personal) { $0.identity = preset.title }
+                    }
+                }
+                Button("自定义身份") {
+                    let isPreset = CharacterIdentityPreset.allCases.contains { $0.title == character.identity }
+                    characterIdentityDrafts[character.id] = isPreset ? "" : character.identity
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(character.identity.isEmpty ? "选身份" : character.identity)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 8, weight: .semibold))
+                }
+                .font(.subheadline)
+                .foregroundStyle(DetailTheme.accent)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(.white.opacity(0.08), in: Capsule())
             }
-        )
+            .accessibilityLabel(character.identity.isEmpty ? "选择身份" : character.identity)
+            .accessibilityIdentifier("character-identity-\(character.id)")
+        }
     }
 
     private func characterNameBinding(for character: CharacterReview) -> Binding<String> {
@@ -1205,15 +1177,12 @@ struct SeriesDetailView: View {
         }
     }
 
-    private func addCharacter(name: String, identity: String, to personal: PersonalRecord?) {
-        guard let personal else { return }
+    private func addCharacter(to personal: PersonalRecord) {
         var ratings = CharacterRatings.decode(personal.characterRatingsJSON)
         ratings.migrateLegacyRolesIfNeeded()
-        let character = CharacterReview(name: name, identity: identity)
-        ratings.characters.append(character)
+        ratings.characters.append(CharacterReview(name: "", identity: ""))
         personal.characterRatingsJSON = ratings.encodedJSON
         personal.updatedAt = .now
-        expandedCharacterIDs.insert(character.id)
         savePersonalChanges()
     }
 
@@ -1238,7 +1207,9 @@ struct SeriesDetailView: View {
         ratings.characters.removeAll { $0.id == id }
         personal.characterRatingsJSON = ratings.encodedJSON
         personal.updatedAt = .now
-        expandedCharacterIDs.remove(id)
+        if revealedCharacterID == id { revealedCharacterID = nil }
+        characterNameDrafts.removeValue(forKey: id)
+        characterIdentityDrafts.removeValue(forKey: id)
         savePersonalChanges()
     }
 
@@ -1266,6 +1237,8 @@ struct SeriesDetailView: View {
 private enum DetailTheme {
     static let background = Color(red: 0.16, green: 0.19, blue: 0.24)
     static let cell = Color.white.opacity(0.11)
+    static let characterCell = Color(red: 0.25, green: 0.28, blue: 0.33)
+    static let markedCharacterCell = Color(red: 0.19, green: 0.27, blue: 0.38)
     static let accent = Color(red: 0.30, green: 0.58, blue: 0.96)
 }
 
@@ -2450,6 +2423,8 @@ struct SeasonDetailView: View {
     @Query(sort: \EpisodeRecord.episodeNumber)
     private var allEpisodes: [EpisodeRecord]
 
+    @Query private var personalRecords: [PersonalRecord]
+    @State private var reviewMentions = ReviewMentionSession()
     @State private var isShowingAddEpisode = false
     @State private var isShowingEdit = false
     @State private var notice: String?
@@ -2468,6 +2443,11 @@ struct SeasonDetailView: View {
                     && episode.seasonNumber == seasonNumber
             },
             sort: \EpisodeRecord.episodeNumber
+        )
+        _personalRecords = Query(
+            filter: #Predicate<PersonalRecord> { personal in
+                personal.sourceSeriesID == sourceSeriesID
+            }
         )
     }
 
@@ -2527,6 +2507,7 @@ struct SeasonDetailView: View {
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .background(InteractiveBackGestureEnabler())
+        .reviewMentionSuggestions(reviewMentions)
         .navigationTitle("第\(season.seasonNumber)季")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -2586,6 +2567,8 @@ struct SeasonDetailView: View {
                 initialText: season.review,
                 placeholder: "写下这一季的感受",
                 accessibilityIdentifier: "season-review-input",
+                characters: CharacterRatings.decode(personalRecords.first?.characterRatingsJSON).visibleCharacters,
+                mentionSession: reviewMentions,
                 onCommit: { value in
                     season.review = value
                     season.updatedAt = .now
@@ -2793,90 +2776,34 @@ private struct SectionTitle: View {
     }
 }
 
-private struct AddCharacterReviewSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    let onAdd: (String, String) -> Void
-
-    @State private var name = ""
-    @State private var selectedIdentity: CharacterIdentityPreset = .maleLead
-    @State private var customIdentity = ""
-
-    private var resolvedIdentity: String {
-        selectedIdentity == .custom ? customIdentity.trimmingCharacters(in: .whitespacesAndNewlines) : selectedIdentity.title
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("角色") {
-                    TextField("角色名称", text: $name)
-                        .accessibilityIdentifier("new-character-name")
-
-                    Picker("身份标签", selection: $selectedIdentity) {
-                        ForEach(CharacterIdentityPreset.allCases) { identity in
-                            Text(identity.title).tag(identity)
-                        }
-                    }
-                    .accessibilityIdentifier("new-character-identity")
-
-                    if selectedIdentity == .custom {
-                        TextField("输入身份标签", text: $customIdentity)
-                            .accessibilityIdentifier("new-character-custom-identity")
-                    }
-                }
-                Section {
-                    Text("添加后可填写一个 0–10 分的总分和角色点评。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .navigationTitle("添加角色")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("添加") {
-                        onAdd(
-                            name.trimmingCharacters(in: .whitespacesAndNewlines),
-                            resolvedIdentity
-                        )
-                        dismiss()
-                    }
-                    .disabled(
-                        name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            || resolvedIdentity.isEmpty
-                    )
-                    .accessibilityIdentifier("save-character-review")
-                }
-            }
-        }
-    }
-}
-
 private struct ReviewEditor: View {
     let initialText: String
     let placeholder: String
     let accessibilityIdentifier: String
     var usesDarkAppearance = false
+    var minimumLines = 5
+    let characters: [CharacterReview]
+    let mentionSession: ReviewMentionSession
     let onCommit: (String) -> Void
 
-    @State private var isFocused = false
+    @State private var openedCharacter: CharacterReview?
     @State private var isEditing = false
     @State private var contentHeight: CGFloat = 0
 
     var body: some View {
         ReviewTextView(
             initialText: initialText,
-            isFocused: $isFocused,
             usesDarkAppearance: usesDarkAppearance,
             accessibilityIdentifier: accessibilityIdentifier,
+            minimumLines: minimumLines,
+            characters: characters,
+            mentionSession: mentionSession,
             contentHeight: $contentHeight,
             onEditingChanged: { editing in
                 isEditing = editing
             },
-            onCommit: onCommit
+            onCommit: onCommit,
+            onOpenMention: { openedCharacter = $0 }
         )
         .overlay(alignment: .topLeading) {
             if initialText.isEmpty && !isEditing {
@@ -2895,32 +2822,46 @@ private struct ReviewEditor: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(usesDarkAppearance ? Color.white.opacity(0.28) : Color(uiColor: .separator), lineWidth: 0.5)
         }
+        .alert(
+            openedCharacter?.name ?? "",
+            isPresented: Binding(
+                get: { openedCharacter != nil },
+                set: { if !$0 { openedCharacter = nil } }
+            ),
+            presenting: openedCharacter
+        ) { _ in
+            Button("关闭", role: .cancel) {}
+        } message: { character in
+            let identity = character.identity.isEmpty ? "未设置身份" : character.identity
+            let rating = character.rating.map { String(format: "%.1f 分", $0) } ?? "未评分"
+            Text("\(identity) · \(rating)")
+        }
     }
-}
-
-private extension Notification.Name {
-    static let insertCharacterMention = Notification.Name("RedFruitTracker.insertCharacterMention")
 }
 
 private struct ReviewTextView: UIViewRepresentable {
     let initialText: String
-    @Binding var isFocused: Bool
     let usesDarkAppearance: Bool
     let accessibilityIdentifier: String
+    let minimumLines: Int
+    let characters: [CharacterReview]
+    let mentionSession: ReviewMentionSession
     @Binding var contentHeight: CGFloat
     let onEditingChanged: (Bool) -> Void
     let onCommit: (String) -> Void
+    let onOpenMention: (CharacterReview) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> UITextView {
-        let textView = UITextView()
+        let textView = UITextView(usingTextLayoutManager: false)
         textView.delegate = context.coordinator
         textView.text = initialText
         textView.font = .preferredFont(forTextStyle: .body)
         textView.adjustsFontForContentSizeCategory = true
         textView.textColor = usesDarkAppearance ? .white : .label
         textView.tintColor = UIColor(DetailTheme.accent)
+        textView.linkTextAttributes = [.foregroundColor: usesDarkAppearance ? UIColor(DetailTheme.accent) : UIColor.link]
         textView.backgroundColor = .clear
         textView.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         textView.textContainer.lineFragmentPadding = 0
@@ -2934,23 +2875,19 @@ private struct ReviewTextView: UIViewRepresentable {
         textView.enablesReturnKeyAutomatically = false
         textView.accessibilityIdentifier = accessibilityIdentifier
         context.coordinator.textView = textView
+        context.coordinator.installMentionTap(on: textView)
+        context.coordinator.updateLinkStyling(in: textView)
         return textView
     }
 
     func updateUIView(_ textView: UITextView, context: Context) {
         context.coordinator.parent = self
         context.coordinator.textView = textView
-        textView.textColor = usesDarkAppearance ? .white : .label
-        textView.keyboardAppearance = usesDarkAppearance ? .dark : .default
         if !textView.isFirstResponder, textView.text != initialText {
             textView.text = initialText
             context.coordinator.lastCommittedText = initialText
         }
-        if isFocused && !textView.isFirstResponder {
-            textView.becomeFirstResponder()
-        } else if !isFocused && textView.isFirstResponder {
-            textView.resignFirstResponder()
-        }
+        context.coordinator.updateLinkStyling(in: textView)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
@@ -2959,19 +2896,20 @@ private struct ReviewTextView: UIViewRepresentable {
             ? contentHeight
             : uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         let lineHeight = uiView.font?.lineHeight ?? 20
-        let minimumHeight = lineHeight * 5 + uiView.textContainerInset.top + uiView.textContainerInset.bottom
+        let minimumHeight = lineHeight * CGFloat(minimumLines) + uiView.textContainerInset.top + uiView.textContainerInset.bottom
         return CGSize(width: width, height: max(measuredHeight, minimumHeight))
     }
 
-    final class Coordinator: NSObject, UITextViewDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var parent: ReviewTextView
         weak var textView: UITextView?
         var lastCommittedText: String
         private var keyboardObserver: NSObjectProtocol?
-        private var mentionObserver: NSObjectProtocol?
         private var keyboardFrameInScreen: CGRect?
         private var hasScheduledCaretScroll = false
-        private var pendingMention: String?
+        private var lastStyledText: String?
+        private var lastStyledCharacters: [CharacterReview] = []
+        private var tappedMentionID: String?
 
         init(_ parent: ReviewTextView) {
             self.parent = parent
@@ -2986,43 +2924,23 @@ private struct ReviewTextView: UIViewRepresentable {
                 self.keyboardFrameInScreen = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
                 self.scheduleCaretScroll(textView, animated: true)
             }
-            mentionObserver = NotificationCenter.default.addObserver(
-                forName: .insertCharacterMention,
-                object: nil,
-                queue: .main
-            ) { [weak self] notification in
-                guard let self,
-                      notification.userInfo?["textViewAccessibilityIdentifier"] as? String
-                        == self.parent.accessibilityIdentifier,
-                      let name = notification.userInfo?["name"] as? String else {
-                    return
-                }
-                self.pendingMention = "@\(name) "
-                guard let textView = self.textView else { return }
-                if !textView.isFirstResponder {
-                    let endOfText = (textView.text as NSString).length
-                    textView.selectedRange = NSRange(location: endOfText, length: 0)
-                    textView.becomeFirstResponder()
-                }
-                self.insertPendingMention(in: textView)
-            }
         }
 
         deinit {
             if let keyboardObserver { NotificationCenter.default.removeObserver(keyboardObserver) }
-            if let mentionObserver { NotificationCenter.default.removeObserver(mentionObserver) }
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {
             PerformanceDiagnostics.shared.action("开始输入评价", sampleNextFrame: true)
-            parent.isFocused = true
             parent.onEditingChanged(true)
             scrollCaretIntoView(textView, animated: true)
-            insertPendingMention(in: textView)
+            updateMentionSuggestions(in: textView)
         }
 
         func textViewDidChange(_ textView: UITextView) {
             let diagnosticStart = PerformanceDiagnostics.shared.workStarted()
+            updateLinkStyling(in: textView)
+            updateMentionSuggestions(in: textView)
             textView.invalidateIntrinsicContentSize()
             let width = max(textView.bounds.width, 1)
             let measuredHeight = textView.sizeThatFits(
@@ -3047,14 +2965,16 @@ private struct ReviewTextView: UIViewRepresentable {
 
         func textViewDidEndEditing(_ textView: UITextView) {
             PerformanceDiagnostics.shared.action("结束输入评价", sampleNextFrame: true)
-            parent.isFocused = false
             parent.onEditingChanged(false)
+            parent.mentionSession.hide(editorID: parent.accessibilityIdentifier)
+            guard lastCommittedText != textView.text else { return }
             lastCommittedText = textView.text
             parent.onCommit(textView.text)
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
             guard textView.isFirstResponder else { return }
+            updateMentionSuggestions(in: textView)
             scheduleCaretScroll(textView, animated: false)
         }
 
@@ -3069,14 +2989,92 @@ private struct ReviewTextView: UIViewRepresentable {
             }
         }
 
-        private func insertPendingMention(in textView: UITextView) {
-            guard textView.isFirstResponder, let mention = pendingMention else { return }
-            pendingMention = nil
-            let insertionRange = textView.selectedTextRange
-                ?? textView.textRange(from: textView.endOfDocument, to: textView.endOfDocument)
-            guard let insertionRange else { return }
-            textView.replace(insertionRange, withText: mention)
-            textViewDidChange(textView)
+        private func mentionQuery(in textView: UITextView) -> ReviewMentionText.Query? {
+            guard textView.isFirstResponder, textView.markedTextRange == nil else { return nil }
+            return ReviewMentionText.query(
+                in: textView.text,
+                selection: textView.selectedRange,
+                characters: parent.characters
+            )
+        }
+
+        private func updateMentionSuggestions(in textView: UITextView) {
+            guard let query = mentionQuery(in: textView) else {
+                parent.mentionSession.hide(editorID: parent.accessibilityIdentifier)
+                return
+            }
+            parent.mentionSession.show(query.matches, editorID: parent.accessibilityIdentifier) { [weak self, weak textView] character in
+                guard let self, let textView else { return }
+                self.insertMention(character, in: textView)
+            }
+        }
+
+        private func insertMention(_ character: CharacterReview, in textView: UITextView) {
+            guard let query = mentionQuery(in: textView),
+                  query.matches.contains(where: { $0.id == character.id }),
+                  let start = textView.position(from: textView.beginningOfDocument, offset: query.range.location),
+                  let end = textView.position(from: start, offset: query.range.length),
+                  let range = textView.textRange(from: start, to: end) else { return }
+            textView.selectedTextRange = range
+            textView.insertText("@\(character.name) ")
+        }
+
+        func updateLinkStyling(in textView: UITextView) {
+            guard textView.markedTextRange == nil,
+                  lastStyledText != textView.text || lastStyledCharacters != parent.characters else { return }
+            lastStyledText = textView.text
+            lastStyledCharacters = parent.characters
+            let storage = textView.textStorage
+            let entireText = NSRange(location: 0, length: storage.length)
+            var previousLinks: [NSRange] = []
+            storage.enumerateAttribute(.link, in: entireText) { value, range, _ in
+                if value != nil { previousLinks.append(range) }
+            }
+            let links = ReviewMentionText.links(in: textView.text, characters: parent.characters)
+            guard !previousLinks.isEmpty || !links.isEmpty else { return }
+
+            storage.beginEditing()
+            for range in previousLinks { storage.removeAttribute(.link, range: range) }
+            for (range, character) in links {
+                guard let url = URL(string: "redfruit-character://mention/\(character.id)") else { continue }
+                storage.addAttribute(.link, value: url, range: range)
+            }
+            storage.endEditing()
+            if textView.typingAttributes[.link] != nil {
+                textView.typingAttributes.removeValue(forKey: .link)
+            }
+        }
+
+        func installMentionTap(on textView: UITextView) {
+            let tap = UITapGestureRecognizer(target: self, action: #selector(openMention))
+            tap.delegate = self
+            textView.addGestureRecognizer(tap)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            tappedMentionID = nil
+            guard let textView, !textView.isFirstResponder else { return false }
+            let point = touch.location(in: textView)
+            guard let position = textView.closestPosition(to: point) else { return false }
+            let index = textView.offset(from: textView.beginningOfDocument, to: position)
+            let storage = textView.textStorage
+            for candidate in [index, index - 1] where candidate >= 0 && candidate < storage.length {
+                var range = NSRange()
+                guard let url = storage.attribute(.link, at: candidate, effectiveRange: &range) as? URL,
+                      let start = textView.position(from: textView.beginningOfDocument, offset: range.location),
+                      let end = textView.position(from: start, offset: range.length),
+                      let linkRange = textView.textRange(from: start, to: end),
+                      textView.selectionRects(for: linkRange).contains(where: { $0.rect.contains(point) }) else { continue }
+                tappedMentionID = url.lastPathComponent
+                return true
+            }
+            return false
+        }
+
+        @objc private func openMention() {
+            guard let id = tappedMentionID,
+                  let character = parent.characters.first(where: { $0.id == id }) else { return }
+            parent.onOpenMention(character)
         }
 
         private func scrollCaretIntoView(_ textView: UITextView, animated: Bool) {
@@ -3121,6 +3119,7 @@ private struct RatingScorePicker: View {
     let onCommit: (Double?) -> Void
     let accessibilityIdentifier: String
     var usesDarkAppearance = false
+    let isCompact: Bool
     @State private var draft = ""
     @FocusState private var isFocused: Bool
 
@@ -3129,21 +3128,25 @@ private struct RatingScorePicker: View {
         initialRating: Double?,
         usesDarkAppearance: Bool = false,
         accessibilityIdentifier: String = "personal-rating-score",
+        isCompact: Bool = false,
         onCommit: @escaping (Double?) -> Void
     ) {
         self.title = title
         self.initialRating = initialRating
         self.usesDarkAppearance = usesDarkAppearance
         self.accessibilityIdentifier = accessibilityIdentifier
+        self.isCompact = isCompact
         self.onCommit = onCommit
         self._draft = State(initialValue: initialRating.map { String(format: "%.1f", $0) } ?? "")
     }
 
     var body: some View {
-        HStack(spacing: 10) {
-            Label(title, systemImage: "number")
-                .font(.subheadline.weight(.semibold))
-            Spacer(minLength: 8)
+        HStack(spacing: isCompact ? 2 : 10) {
+            if !isCompact {
+                Label(title, systemImage: "number")
+                    .font(.subheadline.weight(.semibold))
+                Spacer(minLength: 8)
+            }
             TextField(
                 "",
                 text: $draft,
@@ -3157,7 +3160,7 @@ private struct RatingScorePicker: View {
                 .focused($isFocused)
                 .submitLabel(.done)
                 .accessibilityIdentifier(inputAccessibilityIdentifier)
-                .frame(minWidth: 56, minHeight: AppLayout.minimumControlHeight)
+                .frame(minWidth: isCompact ? 40 : 56, minHeight: AppLayout.minimumControlHeight)
                 .onSubmit(commitDraft)
 
             if !draft.isEmpty {
@@ -3168,14 +3171,14 @@ private struct RatingScorePicker: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(usesDarkAppearance ? Color.white.opacity(0.82) : Color.secondary)
-                        .frame(width: AppLayout.minimumControlHeight, height: AppLayout.minimumControlHeight)
+                        .frame(width: isCompact ? 24 : AppLayout.minimumControlHeight, height: AppLayout.minimumControlHeight)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("清除评分")
             }
         }
         .frame(maxWidth: .infinity, minHeight: AppLayout.minimumControlHeight, alignment: .leading)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, isCompact ? 6 : 12)
         .background(usesDarkAppearance ? Color.white.opacity(0.08) : Color(uiColor: .tertiarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .foregroundStyle(usesDarkAppearance ? Color.white : Color.primary)

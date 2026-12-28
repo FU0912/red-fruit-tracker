@@ -1935,11 +1935,11 @@ private struct StatsView: View {
     @State private var statisticsInputSnapshot: StatisticsDashboardInput?
     @State private var statisticsInputSnapshotRevision = -1
     @State private var openPage: StatisticsPage?
+    @State private var isShowingCharacterRanking = false
     @State private var statisticsDataRevision = 0
 
     private enum StatisticsPage: Identifiable {
         case ranking
-        case characterRanking
         case appointments
         case filter(LibraryFilter)
         case seasonChanges
@@ -1947,7 +1947,6 @@ private struct StatsView: View {
         var performanceName: String {
             switch self {
             case .ranking: return "统计｜观看类型排行"
-            case .characterRanking: return "统计｜角色评分排行"
             case .appointments: return "统计｜预约与提醒"
             case .filter(let filter): return "统计｜\(filter.title)"
             case .seasonChanges: return "统计｜季集数变化记录"
@@ -1957,7 +1956,6 @@ private struct StatsView: View {
         var id: String {
             switch self {
             case .ranking: return "ranking"
-            case .characterRanking: return "characterRanking"
             case .appointments: return "appointments"
             case .filter(let filter): return "filter-\(filter.rawValue)"
             case .seasonChanges: return "seasonChanges"
@@ -2132,7 +2130,11 @@ private struct StatsView: View {
                         ForEach(LibraryFilter.allCases.filter { $0 != .all }) { filter in
                             if filter == .ratingRanking {
                                 Button {
-                                    showStatisticsPage(.characterRanking)
+                                    PerformanceDiagnostics.shared.requestPage(
+                                        "打开统计｜角色评分排行",
+                                        destination: "统计｜角色评分排行"
+                                    )
+                                    isShowingCharacterRanking = true
                                 } label: {
                                     StatTile(
                                         title: "角色评分排行",
@@ -2222,8 +2224,10 @@ private struct StatsView: View {
             }
             .performancePage(PerformanceDiagnostics.statistics)
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
-        .background(InteractiveBackGestureEnabler())
             .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(isPresented: $isShowingCharacterRanking) {
+                CharacterRatingRankingView(onOpenSeries: onOpenSeries)
+            }
         }
         .fullScreenCover(item: $openPage) { page in
             Group {
@@ -2238,8 +2242,6 @@ private struct StatsView: View {
                             isLoading: isLoadingTagStatistics
                         )
                     }
-                case .characterRanking:
-                    CharacterRatingRankingView(onOpenSeries: onOpenSeries)
                 case .filter(let filter):
                     NavigationStack {
                         FilteredSeriesView(filter: filter)

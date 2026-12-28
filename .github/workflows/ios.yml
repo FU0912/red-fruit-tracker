@@ -28,6 +28,11 @@ on:
         required: false
         default: false
         type: boolean
+      character_editor_only:
+        description: Run focused character editing and ranking regressions
+        required: false
+        default: false
+        type: boolean
       publish_release:
         description: Publish the unsigned IPA as a GitHub prerelease
         required: false
@@ -135,6 +140,18 @@ jobs:
               "-only-testing:RedFruitTrackerTests/LibraryModelTests/testLibraryBackupArchiveRoundTripsAllLocalRecords" \
               "-only-testing:RedFruitTrackerTests/LibraryModelTests/testPortableBackupManifestRestoresMediaFromSiblingFolder" \
               "-only-testing:RedFruitTrackerTests/LibraryModelTests/testPortableBackupAcceptsLegacyInlineCoverImages" \
+              | tee xcodebuild-test.log || test_status=$?
+          elif [ "${{ inputs.character_editor_only }}" = "true" ]; then
+            xcodebuild test \
+              -project RedFruitTracker.xcodeproj \
+              -scheme RedFruitTracker \
+              -destination "platform=iOS Simulator,id=$device_id" \
+              -derivedDataPath build/DerivedData \
+              -resultBundlePath TestResults.xcresult \
+              CODE_SIGNING_ALLOWED=NO \
+              -parallel-testing-enabled NO \
+              "-only-testing:RedFruitTrackerTests/LibraryModelTests/testCharacterRatingsCanStoreMultipleIdentitiesAndUnratedEntries" \
+              "-only-testing:RedFruitTrackerUITests/RedFruitTrackerUITests/testCharacterRatingsCanBeAddedMentionedAndRankedByIdentity" \
               | tee xcodebuild-test.log || test_status=$?
           elif [ "${{ inputs.startup_compat_only }}" = "true" ]; then
             xcodebuild test \

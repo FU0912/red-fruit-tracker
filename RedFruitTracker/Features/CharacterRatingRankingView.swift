@@ -32,7 +32,7 @@ struct CharacterRatingRankingView: View {
         return personalRecords
             .flatMap { personal in
                 CharacterRatings.decode(personal.characterRatingsJSON).ratedCharacters.compactMap { character in
-                    guard selectedIdentity == "全部身份" || character.identity == selectedIdentity,
+                    guard selectedIdentity == "全部身份" || identityLabel(for: character) == selectedIdentity,
                           let series = seriesByID[personal.sourceSeriesID] else {
                         return nil
                     }
@@ -52,12 +52,16 @@ struct CharacterRatingRankingView: View {
     private var identityOptions: [String] {
         let identities = Set(
             personalRecords.flatMap {
-                CharacterRatings.decode($0.characterRatingsJSON).ratedCharacters.map(\.identity)
+                CharacterRatings.decode($0.characterRatingsJSON).ratedCharacters.map { identityLabel(for: $0) }
             }
         )
         return ["全部身份"] + identities.sorted {
             $0.localizedStandardCompare($1) == .orderedAscending
         }
+    }
+
+    private func identityLabel(for character: CharacterReview) -> String {
+        character.identity.isEmpty ? "未设置身份" : character.identity
     }
 
     var body: some View {
@@ -83,8 +87,8 @@ struct CharacterRatingRankingView: View {
                 Section("按角色评分从高到低") {
                     ForEach(rankedEntries) { entry in
                         Button {
-                            onOpenSeries(entry.series.sourceSeriesID)
                             dismiss()
+                            onOpenSeries(entry.series.sourceSeriesID)
                         } label: {
                             HStack(alignment: .top, spacing: 12) {
                                 VStack(alignment: .leading, spacing: 5) {
@@ -92,10 +96,10 @@ struct CharacterRatingRankingView: View {
                                         .font(.headline)
                                         .foregroundStyle(.primary)
                                     HStack(spacing: 6) {
-                                        Text(entry.character.name)
+                                        Text(entry.character.name.isEmpty ? "未命名角色" : entry.character.name)
                                             .font(.subheadline.weight(.semibold))
                                             .foregroundStyle(.primary)
-                                        Text(entry.character.identity)
+                                        Text(identityLabel(for: entry.character))
                                             .font(.caption.weight(.medium))
                                             .foregroundStyle(.secondary)
                                             .padding(.horizontal, 8)
@@ -130,12 +134,8 @@ struct CharacterRatingRankingView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("角色评分排行")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("关闭") { dismiss() }
-            }
-        }
-        .background(InteractiveBackGestureEnabler())
+        .toolbar(.visible, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
         .performancePage("统计｜角色评分排行")
     }
 }

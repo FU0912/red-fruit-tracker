@@ -375,33 +375,46 @@ final class RedFruitTrackerUITests: XCTestCase {
         card.tap()
 
         let addCharacter = app.buttons["add-character-review"]
-        for _ in 0..<5 where !addCharacter.exists { app.swipeUp() }
-        XCTAssertTrue(addCharacter.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.descendants(matching: .any)["character-rating-role-maleLead"].exists)
+        for _ in 0..<5 where !addCharacter.isHittable { app.swipeUp() }
+        XCTAssertTrue(addCharacter.isHittable)
         addCharacter.tap()
 
-        let name = app.textFields["new-character-name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 3))
+        let name = app.textFields.matching(NSPredicate(format: "identifier BEGINSWITH %@", "character-name-")).allElementsBoundByIndex.last ?? app.textFields["missing-character-name"]
+        for _ in 0..<3 where !name.isHittable { app.swipeUp() }
+        XCTAssertTrue(name.isHittable)
+        XCTAssertFalse(app.navigationBars["添加角色"].exists)
+        let characterID = String(name.identifier.dropFirst("character-name-".count))
         name.tap()
-        name.typeText("林月")
-        app.buttons["save-character-review"].tap()
-        XCTAssertTrue(app.staticTexts["林月"].waitForExistence(timeout: 5))
+        name.typeText("Luna\n")
+        XCTAssertEqual(name.value as? String, "Luna")
 
-        let mentionMenu = app.buttons["personal-review-character-mention"]
-        XCTAssertTrue(mentionMenu.waitForExistence(timeout: 5))
-        mentionMenu.tap()
-        let mention = app.buttons["@林月"]
-        XCTAssertTrue(mention.waitForExistence(timeout: 3))
-        mention.tap()
+        let characterReview = app.textViews["character-review-\(characterID)"]
+        XCTAssertTrue(characterReview.isHittable)
+        characterReview.tap()
+        characterReview.typeText("@")
+        let firstMention = app.buttons["review-mention-ui-fixture-male-lead"]
+        XCTAssertTrue(firstMention.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["review-mention-\(characterID)"].exists)
+        firstMention.tap()
+        XCTAssertTrue((characterReview.value as? String)?.contains("@沈无涯") == true)
+
         let totalReview = app.textViews["personal-review-input"]
-        XCTAssertTrue((totalReview.value as? String)?.contains("@林月") == true)
+        for _ in 0..<3 where !totalReview.isHittable { app.swipeUp() }
+        XCTAssertTrue(totalReview.isHittable)
+        totalReview.tap()
+        totalReview.typeText("\n@")
+        let secondMention = app.buttons["review-mention-ui-fixture-female-lead"]
+        XCTAssertTrue(secondMention.waitForExistence(timeout: 5))
+        secondMention.tap()
+        XCTAssertTrue((totalReview.value as? String)?.contains("@苏沐") == true)
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
         app.tabBars.buttons["统计"].tap()
         let rankingEntry = app.buttons["stats-character-rating-ranking"]
         XCTAssertTrue(rankingEntry.waitForExistence(timeout: 5))
         rankingEntry.tap()
-        XCTAssertTrue(app.navigationBars["角色评分排行"].waitForExistence(timeout: 5))
+        let ranking = app.navigationBars["角色评分排行"]
+        XCTAssertTrue(ranking.waitForExistence(timeout: 5))
 
         let identityFilter = app.buttons["character-rating-identity-filter"]
         XCTAssertTrue(identityFilter.waitForExistence(timeout: 5))
@@ -410,6 +423,16 @@ final class RedFruitTrackerUITests: XCTestCase {
         XCTAssertTrue(app.buttons["character-rating-result-ui-fixture-series-ui-fixture-female-lead"]
             .waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["character-rating-result-ui-fixture-series-ui-fixture-male-lead"].exists)
+        XCTAssertTrue(ranking.buttons.firstMatch.isHittable)
+        ranking.buttons.firstMatch.tap()
+        XCTAssertTrue(rankingEntry.waitForExistence(timeout: 5))
+
+        rankingEntry.tap()
+        XCTAssertTrue(ranking.waitForExistence(timeout: 5))
+        let leftEdge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.006, dy: 0.45))
+        let right = app.coordinate(withNormalizedOffset: CGVector(dx: 0.86, dy: 0.45))
+        leftEdge.press(forDuration: 0.05, thenDragTo: right)
+        XCTAssertTrue(rankingEntry.waitForExistence(timeout: 5))
     }
 
     func testAppointmentDateSelectionCanBeConfirmedWithoutFollowToggle() {
