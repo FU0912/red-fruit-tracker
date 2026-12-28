@@ -457,7 +457,9 @@ final class RedFruitTrackerUITests: XCTestCase {
         XCTAssertTrue(action.waitForExistence(timeout: 5))
         XCTAssertTrue(name.exists)
         action.tap()
-        let confirm = app.buttons["删除角色"].matching(NSPredicate(format: "identifier != %@", "revealed-delete-character")).firstMatch
+        let confirm = app.buttons.matching(NSPredicate(
+            format: "label == %@ AND identifier != %@", "删除角色", "revealed-delete-character"
+        )).firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         confirm.tap()
         XCTAssertTrue(name.waitForNonExistence(timeout: 5))
