@@ -1154,7 +1154,8 @@ struct SeriesDetailView: View {
                 .textFieldStyle(.plain)
                 .font(.subheadline)
                 .foregroundStyle(.white)
-                .frame(width: 76, minHeight: 38)
+                .frame(width: 76)
+                .frame(minHeight: 38)
                 .focused($focusedCharacterField, equals: .identity(character.id))
                 .onAppear { focusedCharacterField = .identity(character.id) }
                 .onSubmit { focusedCharacterField = nil }
