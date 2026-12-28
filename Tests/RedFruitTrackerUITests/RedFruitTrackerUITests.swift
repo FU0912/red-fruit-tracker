@@ -379,7 +379,9 @@ final class RedFruitTrackerUITests: XCTestCase {
         XCTAssertTrue(addCharacter.isHittable)
         addCharacter.tap()
 
-        let name = app.textFields.matching(NSPredicate(format: "identifier BEGINSWITH %@", "character-name-")).allElementsBoundByIndex.last ?? app.textFields["missing-character-name"]
+        let names = app.textFields.matching(NSPredicate(format: "identifier BEGINSWITH %@", "character-name-"))
+        XCTAssertEqual(names.count, 3)
+        let name = names.element(boundBy: 2)
         for _ in 0..<3 where !name.isHittable { app.swipeUp() }
         XCTAssertTrue(name.isHittable)
         XCTAssertFalse(app.navigationBars["添加角色"].exists)
@@ -433,6 +435,33 @@ final class RedFruitTrackerUITests: XCTestCase {
         let right = app.coordinate(withNormalizedOffset: CGVector(dx: 0.86, dy: 0.45))
         leftEdge.press(forDuration: 0.05, thenDragTo: right)
         XCTAssertTrue(rankingEntry.waitForExistence(timeout: 5))
+    }
+
+    func testCharacterRowCanBeSwipedRightToConfirmDeletion() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--ui-testing-fixture"]
+        app.launch()
+
+        let card = app.buttons["series-card-ui-fixture-series"]
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        card.tap()
+
+        let name = app.textFields["character-name-ui-fixture-male-lead"]
+        for _ in 0..<5 where !name.isHittable { app.swipeUp() }
+        XCTAssertTrue(name.isHittable)
+        let start = name.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
+        let end = start.withOffset(CGVector(dx: 130, dy: 0))
+        start.press(forDuration: 0.05, thenDragTo: end)
+
+        let action = app.buttons["revealed-delete-character"]
+        XCTAssertTrue(action.waitForExistence(timeout: 5))
+        XCTAssertTrue(name.exists)
+        action.tap()
+        let confirm = app.buttons["删除角色"].matching(NSPredicate(format: "identifier != %@", "revealed-delete-character")).firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(name.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["character-name-ui-fixture-female-lead"].exists)
     }
 
     func testAppointmentDateSelectionCanBeConfirmedWithoutFollowToggle() {
