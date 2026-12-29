@@ -36,7 +36,7 @@ struct SeriesDetailView: View {
     @State private var pendingBrowserFallbackURL: URL?
     @State private var isShowingSeriesEdit = false
     @State private var revealedCharacterID: String?
-    @State private var expandedCharacterIDs = Set<String>()
+    @State private var expandedCharacterID: String?
     @State private var reviewMentions = ReviewMentionSession()
     @State private var characterIDToDelete: String?
     @State private var characterNameDrafts: [String: String] = [:]
@@ -122,7 +122,7 @@ struct SeriesDetailView: View {
         .toolbarBackground(DetailTheme.background, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbarColorScheme(.dark, for: .navigationBar)
-        .toolbar(.hidden, for: .tabBar)
+        .toolbar(.hidden, for: .tabBar, .bottomBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -1010,27 +1010,28 @@ struct SeriesDetailView: View {
         for personal: PersonalRecord
     ) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
+            HStack(spacing: 8) {
                 Text("角色评分与点评")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.86))
-                Spacer()
                 Text("\(characters.count) 个")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.52))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.64))
+                Spacer()
                 Button {
                     revealedCharacterID = nil
                     addCharacter(to: personal)
                 } label: {
-                    Label("添加角色", systemImage: "plus.circle.fill")
-                        .font(.subheadline.weight(.semibold))
+                    Label("添加角色", systemImage: "plus")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 8)
                         .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(DetailTheme.accent)
                 .accessibilityIdentifier("add-character-review")
             }
-            .padding(.bottom, 4)
+            .foregroundStyle(.white)
 
             ForEach(characters) { character in
                 characterReviewRow(character, personal: personal, characters: characters)
@@ -1038,7 +1039,7 @@ struct SeriesDetailView: View {
                 if character.id != characters.last?.id {
                     Divider()
                         .overlay(Color.white.opacity(0.10))
-                        .padding(.leading, 68)
+                        .padding(.leading, 36)
                 }
             }
         }
@@ -1049,7 +1050,7 @@ struct SeriesDetailView: View {
         personal: PersonalRecord,
         characters: [CharacterReview]
     ) -> some View {
-        let isExpanded = expandedCharacterIDs.contains(character.id)
+        let isExpanded = expandedCharacterID == character.id
 
         return CharacterReviewSwipeRow(
             isRevealed: Binding(
@@ -1065,60 +1066,42 @@ struct SeriesDetailView: View {
             onDelete: { characterIDToDelete = character.id }
         ) {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 14) {
-                    CharacterIdentityAvatar(identity: character.identity)
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 8) {
-                            TextField(
-                                "角色名称",
-                                text: characterNameBinding(for: character)
-                            )
-                            .textFieldStyle(.plain)
-                            .font(.title3.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                            .frame(minWidth: 52, alignment: .leading)
-                            .accessibilityIdentifier("character-name-\(character.id)")
-                            .submitLabel(.done)
-                            .onSubmit { focusedCharacterField = nil }
-
-                            characterIdentityControl(for: character, personal: personal)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
+                Button {
+                    focusedCharacterField = nil
+                    dismissCharacterKeyboard()
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        expandedCharacterID = isExpanded ? nil : character.id
+                        revealedCharacterID = nil
                     }
-
-                    Spacer(minLength: 10)
-
-                    RatingScorePicker(
-                        initialRating: character.rating,
-                        usesDarkAppearance: true,
-                        accessibilityIdentifier: "character-rating-\(character.id)",
-                        isCompact: true
-                    ) { value in
-                        updateCharacter(character.id, personal: personal) {
-                            $0.rating = value
+                } label: {
+                    HStack(spacing: 8) {
+                        CharacterIdentityAvatar(identity: character.identity)
+                        HStack(spacing: 4) {
+                            Text(character.name.isEmpty ? "未命名角色" : character.name)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                            if !character.identity.isEmpty {
+                                CharacterIdentityBadge(title: character.identity)
+                            }
                         }
+                        Spacer(minLength: 4)
+                        Text(character.rating.map { String(format: "%.1f", $0) } ?? "—")
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.white.opacity(character.rating == nil ? 0.60 : 1))
+                            .frame(minWidth: 32, alignment: .trailing)
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.56))
+                            .frame(width: 12)
                     }
-                    .frame(width: 68)
+                    .frame(minHeight: 48)
+                    .contentShape(Rectangle())
                 }
-                .frame(minHeight: 82)
-                .contentShape(Rectangle())
-                .simultaneousGesture(
-                    TapGesture().onEnded {
-                        guard !expandedCharacterIDs.contains(character.id) else { return }
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            expandedCharacterIDs = [character.id]
-                            revealedCharacterID = nil
-                        }
-                    }
-                )
+                .buttonStyle(.plain)
+                .accessibilityValue(isExpanded ? "已展开" : "已收起")
+                .accessibilityIdentifier("character-summary-\(character.id)")
 
                 if isExpanded {
-                    Divider()
-                        .overlay(Color.white.opacity(0.12))
-                        .padding(.leading, 68)
-
                     ReviewEditor(
                         initialText: character.review,
                         placeholder: "写下这个角色的点评",
@@ -1133,15 +1116,65 @@ struct SeriesDetailView: View {
                             }
                         }
                     )
-                    .padding(.leading, 68)
-                    .padding(.vertical, 10)
+                    .padding(.top, 2)
+
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            characterNameField(for: character)
+                                .frame(minWidth: 84)
+                            characterIdentityControl(for: character, personal: personal)
+                            characterScoreEditor(for: character, personal: personal)
+                        }
+
+                        VStack(alignment: .leading, spacing: 0) {
+                            characterNameField(for: character)
+                            HStack(spacing: 8) {
+                                characterIdentityControl(for: character, personal: personal)
+                                Spacer(minLength: 0)
+                                characterScoreEditor(for: character, personal: personal)
+                            }
+                        }
+                    }
+                    .padding(.bottom, 2)
                 }
             }
             .foregroundStyle(.white)
-            .padding(.horizontal, 4)
-            .background(DetailTheme.characterRowBackground)
+            .environment(\.colorScheme, .dark)
+            .background(DetailTheme.background)
         }
         .accessibilityIdentifier("character-review-entry-\(character.id)")
+    }
+
+    private func characterNameField(for character: CharacterReview) -> some View {
+        TextField(
+            "角色名称",
+            text: characterNameBinding(for: character),
+            prompt: Text("角色名称").foregroundColor(.white.opacity(0.68))
+        )
+        .textFieldStyle(.plain)
+        .font(.subheadline)
+        .padding(.horizontal, 8)
+        .frame(minHeight: 44)
+        .focused($focusedCharacterField, equals: .name(character.id))
+        .submitLabel(.done)
+        .onSubmit { focusedCharacterField = nil }
+        .accessibilityIdentifier("character-name-\(character.id)")
+    }
+
+    private func characterScoreEditor(for character: CharacterReview, personal: PersonalRecord) -> some View {
+        RatingScorePicker(
+            initialRating: character.rating,
+            usesDarkAppearance: true,
+            accessibilityIdentifier: "character-rating-\(character.id)",
+            isCompact: true
+        ) { value in
+            updateCharacter(character.id, personal: personal) { $0.rating = value }
+        }
+        .frame(width: 92)
+    }
+
+    private func dismissCharacterKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     @ViewBuilder
@@ -1176,13 +1209,9 @@ struct SeriesDetailView: View {
                     characterIdentityDrafts[character.id] = isPreset ? "" : character.identity
                 }
             } label: {
-                Text(character.identity.isEmpty ? "选择身份" : character.identity)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.82))
-                    .lineLimit(1)
-                    .padding(.horizontal, 11)
-                    .frame(minHeight: 34)
-                    .background(Color.white.opacity(0.18), in: Capsule())
+                CharacterIdentityBadge(title: character.identity.isEmpty ? "选择身份" : character.identity)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel(character.identity.isEmpty ? "选择身份" : character.identity)
             .accessibilityIdentifier("character-identity-\(character.id)")
@@ -1243,9 +1272,13 @@ struct SeriesDetailView: View {
     }
 
     private func addCharacter(to personal: PersonalRecord) {
+        focusedCharacterField = nil
+        dismissCharacterKeyboard()
         var ratings = CharacterRatings.decode(personal.characterRatingsJSON)
         ratings.migrateLegacyRolesIfNeeded()
-        ratings.characters.append(CharacterReview(name: "", identity: ""))
+        let character = CharacterReview(name: "", identity: "")
+        ratings.characters.append(character)
+        expandedCharacterID = character.id
         personal.characterRatingsJSON = ratings.encodedJSON
         personal.updatedAt = .now
         savePersonalChanges()
@@ -1273,7 +1306,7 @@ struct SeriesDetailView: View {
         personal.characterRatingsJSON = ratings.encodedJSON
         personal.updatedAt = .now
         if revealedCharacterID == id { revealedCharacterID = nil }
-        expandedCharacterIDs.remove(id)
+        if expandedCharacterID == id { expandedCharacterID = nil }
         characterNameDrafts.removeValue(forKey: id)
         characterIdentityDrafts.removeValue(forKey: id)
         savePersonalChanges()
@@ -1303,9 +1336,6 @@ struct SeriesDetailView: View {
 private enum DetailTheme {
     static let background = Color(red: 0.16, green: 0.19, blue: 0.24)
     static let cell = Color.white.opacity(0.11)
-    static let characterRowBackground = Color.clear
-    static let characterCell = Color.clear
-    static let markedCharacterCell = Color.clear
     static let accent = Color(red: 0.30, green: 0.58, blue: 0.96)
 }
 
@@ -3217,7 +3247,7 @@ private struct RatingScorePicker: View {
             TextField(
                 "",
                 text: $draft,
-                prompt: Text(isCompact ? "—" : "未评分")
+                prompt: Text(isCompact ? "评分" : "未评分")
                     .foregroundColor(
                         usesDarkAppearance ? Color.white.opacity(0.62) : Color.secondary
                     )
@@ -3229,11 +3259,12 @@ private struct RatingScorePicker: View {
                 .monospacedDigit()
                 .focused($isFocused)
                 .submitLabel(.done)
+                .accessibilityLabel(isCompact ? "角色评分" : title)
                 .accessibilityIdentifier(inputAccessibilityIdentifier)
                 .frame(minWidth: isCompact ? 40 : 56, minHeight: AppLayout.minimumControlHeight)
                 .onSubmit(commitDraft)
 
-            if !draft.isEmpty && !isCompact {
+            if !draft.isEmpty {
                 Button {
                     draft = ""
                     onCommit(nil)

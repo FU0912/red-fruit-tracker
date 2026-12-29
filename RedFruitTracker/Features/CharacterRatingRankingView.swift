@@ -9,8 +9,7 @@ private struct CharacterRatingRankingEntry: Identifiable {
 }
 
 struct CharacterRatingRankingView: View {
-    @Environment(\.dismiss) private var dismiss
-    let onOpenSeries: (String) -> Void
+    @State private var selectedSeries: SeriesRecord?
 
     @Query(sort: [
         SortDescriptor(\SeriesRecord.createdAt, order: .reverse),
@@ -87,25 +86,26 @@ struct CharacterRatingRankingView: View {
                 Section("按角色评分从高到低") {
                     ForEach(rankedEntries) { entry in
                         Button {
-                            dismiss()
-                            onOpenSeries(entry.series.sourceSeriesID)
+                            PerformanceDiagnostics.shared.requestPage(
+                                "从角色评分排行进入作品", destination: PerformanceDiagnostics.detail(entry.series.title)
+                            )
+                            selectedSeries = entry.series
                         } label: {
-                            HStack(alignment: .top, spacing: 12) {
-                                VStack(alignment: .leading, spacing: 5) {
-                                    Text(entry.series.title)
-                                        .font(.headline)
-                                        .foregroundStyle(.primary)
-                                    HStack(spacing: 6) {
+                            HStack(spacing: 8) {
+                                CharacterIdentityAvatar(identity: entry.character.identity)
+
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 4) {
                                         Text(entry.character.name.isEmpty ? "未命名角色" : entry.character.name)
                                             .font(.subheadline.weight(.semibold))
                                             .foregroundStyle(.primary)
-                                        Text(identityLabel(for: entry.character))
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(.secondary)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 3)
-                                            .background(.quaternary, in: Capsule())
+                                            .lineLimit(1)
+                                        CharacterIdentityBadge(title: identityLabel(for: entry.character))
                                     }
+                                    Text(entry.series.title)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
                                     if !entry.character.review.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                         Text(entry.character.review)
                                             .font(.caption)
@@ -113,16 +113,15 @@ struct CharacterRatingRankingView: View {
                                             .lineLimit(2)
                                     }
                                 }
-                                Spacer(minLength: 8)
+                                Spacer(minLength: 4)
                                 Text(String(format: "%.1f", entry.character.rating ?? 0))
-                                    .font(.title3.weight(.bold).monospacedDigit())
-                                    .foregroundStyle(.tint)
+                                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(.primary)
                                 Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.semibold))
+                                    .font(.caption2.weight(.semibold))
                                     .foregroundStyle(.tertiary)
-                                    .padding(.top, 5)
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -137,5 +136,8 @@ struct CharacterRatingRankingView: View {
         .toolbar(.visible, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .performancePage("统计｜角色评分排行")
+        .navigationDestination(item: $selectedSeries) { work in
+            SeriesDetailView(series: work)
+        }
     }
 }

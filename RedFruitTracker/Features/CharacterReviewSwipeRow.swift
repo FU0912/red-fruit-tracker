@@ -25,16 +25,25 @@ struct CharacterIdentityAvatar: View {
 
     var body: some View {
         Image(systemName: appearance.symbol)
-            .font(.system(size: 23, weight: .medium))
-            .foregroundStyle(appearance.tint.opacity(0.9))
-            .frame(width: 54, height: 54)
-            .background(appearance.tint.opacity(0.18), in: Circle())
-            .background(.ultraThinMaterial, in: Circle())
-            .overlay {
-                Circle()
-                    .strokeBorder(appearance.tint.opacity(0.22), lineWidth: 1)
-            }
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(appearance.tint)
+            .frame(width: 28, height: 28)
+            .background(appearance.tint.opacity(0.16), in: Circle())
             .accessibilityHidden(true)
+    }
+}
+
+struct CharacterIdentityBadge: View {
+    let title: String
+
+    var body: some View {
+        Text(title)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
     }
 }
 
@@ -44,7 +53,7 @@ struct CharacterReviewSwipeRow<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     @State private var dragOffset: CGFloat?
-    private let actionWidth: CGFloat = 76
+    private let actionWidth: CGFloat = 60
 
     var body: some View {
         content()

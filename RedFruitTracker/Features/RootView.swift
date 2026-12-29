@@ -90,7 +90,6 @@ struct RootView: View {
     @State private var pendingShareURL: URL?
     @State private var presentedShareURL: URL?
     @State private var pendingShareRetryToken = 0
-    @State private var requestedSeriesOpenID: String?
 
     var body: some View {
         TabView(selection: Binding(
@@ -101,7 +100,6 @@ struct RootView: View {
             }
         )) {
             LibraryView(
-                requestedSeriesID: $requestedSeriesOpenID,
                 pendingShareURL: pendingShareURL,
                 onAdd: {
                     PerformanceDiagnostics.shared.requestPage("打开添加作品", destination: "添加作品")
@@ -118,11 +116,7 @@ struct RootView: View {
             }
             .tag(0)
 
-            StatsView { sourceID in
-                requestedSeriesOpenID = sourceID
-                updatePerformanceTab(0)
-                selectedTab = 0
-            }
+            StatsView()
                 .tabItem {
                     Label("统计", systemImage: "chart.xyaxis.line")
                 }
@@ -570,7 +564,6 @@ struct RootView: View {
 
 private struct LibraryView: View {
     @Environment(\.modelContext) private var modelContext
-    @Binding var requestedSeriesID: String?
 
     @Query(sort: [
         SortDescriptor(\SeriesRecord.createdAt, order: .reverse),
@@ -802,15 +795,6 @@ private struct LibraryView: View {
             }
             .onChange(of: searchScope) { _, _ in
                 libraryScrollController.hideQuickScrollAction()
-            }
-            .onChange(of: requestedSeriesID) { _, sourceID in
-                guard let sourceID,
-                      let matchingSeries = series.first(where: { $0.sourceSeriesID == sourceID }) else { return }
-                PerformanceDiagnostics.shared.requestPage(
-                    "从提醒进入作品", destination: PerformanceDiagnostics.detail(matchingSeries.title)
-                )
-                selectedSeries = matchingSeries
-                requestedSeriesID = nil
             }
         }
     }
@@ -1909,12 +1893,6 @@ struct CoverView: View {
 }
 
 private struct StatsView: View {
-    let onOpenSeries: (String) -> Void
-
-    init(onOpenSeries: @escaping (String) -> Void) {
-        self.onOpenSeries = onOpenSeries
-    }
-
     @Query(sort: [
         SortDescriptor(\SeriesRecord.createdAt, order: .reverse),
         SortDescriptor(\SeriesRecord.sourceSeriesID)
@@ -2225,8 +2203,9 @@ private struct StatsView: View {
             .performancePage(PerformanceDiagnostics.statistics)
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
+            .toolbar(.visible, for: .tabBar)
             .navigationDestination(isPresented: $isShowingCharacterRanking) {
-                CharacterRatingRankingView(onOpenSeries: onOpenSeries)
+                CharacterRatingRankingView()
             }
         }
         .fullScreenCover(item: $openPage) { page in
@@ -2247,7 +2226,7 @@ private struct StatsView: View {
                         FilteredSeriesView(filter: filter)
                     }
                 case .appointments:
-                    UpdateNotificationListView(initialSegment: 1, onOpenSeries: onOpenSeries)
+                    UpdateNotificationListView(initialSegment: 1)
                 case .seasonChanges:
                     NavigationStack {
                         SeasonChangeLogView(series: series)
@@ -2475,7 +2454,7 @@ private struct UpdateNotificationListView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
 
-    let onOpenSeries: (String) -> Void
+    @State private var selectedSeries: SeriesRecord?
 
     @Query(sort: \UpdateNotificationRecord.scheduledAt, order: .reverse)
     private var notifications: [UpdateNotificationRecord]
@@ -2485,9 +2464,8 @@ private struct UpdateNotificationListView: View {
     @State private var selectedIDs = Set<String>()
     @State private var editMode: EditMode = .inactive
 
-    init(initialSegment: Int = 0, onOpenSeries: @escaping (String) -> Void) {
+    init(initialSegment: Int = 0) {
         _selectedSegment = State(initialValue: initialSegment)
-        self.onOpenSeries = onOpenSeries
     }
 
     private var liveNotifications: [UpdateNotificationRecord] {
@@ -2539,6 +2517,9 @@ private struct UpdateNotificationListView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
                 }
+            }
+            .navigationDestination(item: $selectedSeries) { work in
+                SeriesDetailView(series: work)
             }
             .environment(\.editMode, $editMode)
             .onChange(of: selectedSegment) { _, _ in selectedIDs.removeAll() }
@@ -2598,8 +2579,12 @@ private struct UpdateNotificationListView: View {
                     markAsRead(item)
                     try? modelContext.saveAndNotifyCloudBackup()
                 }
-                onOpenSeries(item.sourceSeriesID)
-                dismiss()
+                if let work {
+                    PerformanceDiagnostics.shared.requestPage(
+                        "从提醒进入作品", destination: PerformanceDiagnostics.detail(work.title)
+                    )
+                    selectedSeries = work
+                }
             }
         } label: {
             HStack(alignment: .top, spacing: 12) {
