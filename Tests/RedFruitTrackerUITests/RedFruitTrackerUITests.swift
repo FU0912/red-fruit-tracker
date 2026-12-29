@@ -377,13 +377,15 @@ final class RedFruitTrackerUITests: XCTestCase {
         let addCharacter = app.buttons["add-character-review"]
         try bringCharacterControlIntoView(addCharacter, in: app)
         addCharacter.tap()
-        let newCharacter = app.buttons.matching(NSPredicate(
+        let unnamedCharacter = app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "character-summary-", "未命名角色"
         )).firstMatch
-        XCTAssertTrue(newCharacter.waitForExistence(timeout: 5))
+        XCTAssertTrue(unnamedCharacter.waitForExistence(timeout: 5))
+        let summaryID = unnamedCharacter.identifier
+        let newCharacter = app.buttons[summaryID]
         XCTAssertEqual(newCharacter.value as? String, "已展开")
 
-        let characterID = String(newCharacter.identifier.dropFirst("character-summary-".count))
+        let characterID = String(summaryID.dropFirst("character-summary-".count))
         try bringCharacterControlIntoView(newCharacter, in: app)
         newCharacter.tap()
         XCTAssertEqual(newCharacter.value as? String, "已收起")
