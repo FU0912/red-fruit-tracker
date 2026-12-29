@@ -1154,7 +1154,6 @@ struct SeriesDetailView: View {
         }
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
-        .accessibilityIdentifier("character-review-entry-\(character.id)")
     }
 
     private func characterNameField(for character: CharacterReview) -> some View {

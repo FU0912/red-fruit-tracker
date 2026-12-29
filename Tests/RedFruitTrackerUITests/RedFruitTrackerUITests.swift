@@ -365,7 +365,7 @@ final class RedFruitTrackerUITests: XCTestCase {
         XCTAssertTrue(app.buttons["tag-ranking-测试"].label.contains("%"))
     }
 
-    func testCharacterRatingsCanBeAddedMentionedAndRankedByIdentity() {
+    func testCharacterRatingsCanBeAddedMentionedAndRankedByIdentity() throws {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing", "--ui-testing-fixture"]
         app.launch()
@@ -375,7 +375,7 @@ final class RedFruitTrackerUITests: XCTestCase {
         card.tap()
 
         let addCharacter = app.buttons["add-character-review"]
-        bringCharacterControlIntoView(addCharacter, in: app)
+        try bringCharacterControlIntoView(addCharacter, in: app)
         addCharacter.tap()
         let newCharacter = app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "character-summary-", "未命名角色"
@@ -383,11 +383,10 @@ final class RedFruitTrackerUITests: XCTestCase {
         XCTAssertTrue(newCharacter.waitForExistence(timeout: 5))
         XCTAssertEqual(newCharacter.value as? String, "已展开")
 
-        let name = app.textFields.matching(NSPredicate(format: "identifier BEGINSWITH %@", "character-name-")).firstMatch
-        for _ in 0..<4 where !name.isHittable { app.swipeUp() }
-        XCTAssertTrue(name.isHittable)
+        let characterID = String(newCharacter.identifier.dropFirst("character-summary-".count))
+        let name = app.textFields["character-name-\(characterID)"]
+        try bringCharacterControlIntoView(name, in: app)
         XCTAssertFalse(app.navigationBars["添加角色"].exists)
-        let characterID = String(name.identifier.dropFirst("character-name-".count))
         name.tap()
         name.typeText("Luna\n")
         XCTAssertEqual(name.value as? String, "Luna")
@@ -438,6 +437,12 @@ final class RedFruitTrackerUITests: XCTestCase {
         XCTAssertFalse(app.tabBars.buttons["书架"].isHittable)
         XCTAssertFalse(app.tabBars.buttons["统计"].isHittable)
         XCTAssertTrue(app.buttons["open-red-fruit-button"].exists)
+        let totalReviewInStats = app.textViews["personal-review-input"]
+        try bringCharacterControlIntoView(totalReviewInStats, in: app)
+        XCTAssertFalse(app.tabBars.buttons["书架"].isHittable)
+        XCTAssertFalse(app.tabBars.buttons["统计"].isHittable)
+        XCTAssertFalse(app.staticTexts["https://example.com/red-fruit-fixture"].exists)
+        XCTAssertFalse(app.staticTexts["https://example.com/red-fruit-fixture/season-1"].exists)
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(ranking.waitForExistence(timeout: 5))
         XCTAssertTrue(femaleLeadResult.exists)
@@ -454,7 +459,7 @@ final class RedFruitTrackerUITests: XCTestCase {
         XCTAssertTrue(rankingEntry.waitForExistence(timeout: 5))
     }
 
-    func testCharacterRowCanBeSwipedLeftToConfirmDeletion() {
+    func testCharacterRowCanBeSwipedLeftToConfirmDeletion() throws {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing", "--ui-testing-fixture"]
         app.launch()
@@ -464,13 +469,14 @@ final class RedFruitTrackerUITests: XCTestCase {
         card.tap()
 
         let row = app.buttons["character-summary-ui-fixture-male-lead"]
-        bringCharacterControlIntoView(row, in: app)
+        try bringCharacterControlIntoView(row, in: app)
 
         let review = app.textViews["character-review-ui-fixture-male-lead"]
         XCTAssertFalse(review.exists)
         row.tap()
+        XCTAssertEqual(row.value as? String, "已展开")
         XCTAssertTrue(review.waitForExistence(timeout: 5))
-        bringCharacterControlIntoView(row, in: app)
+        try bringCharacterControlIntoView(row, in: app)
         row.tap()
         XCTAssertTrue(review.waitForNonExistence(timeout: 5))
         XCTAssertEqual(row.value as? String, "已收起")
@@ -480,7 +486,7 @@ final class RedFruitTrackerUITests: XCTestCase {
         attachment.lifetime = .keepAlways
         add(attachment)
 
-        bringCharacterControlIntoView(row, in: app)
+        try bringCharacterControlIntoView(row, in: app)
         let action = app.buttons["revealed-delete-character"]
         XCTAssertFalse(action.exists)
         let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
@@ -497,19 +503,20 @@ final class RedFruitTrackerUITests: XCTestCase {
         XCTAssertTrue(app.buttons["character-summary-ui-fixture-female-lead"].exists)
     }
 
-    private func bringCharacterControlIntoView(_ control: XCUIElement, in app: XCUIApplication) {
-        let safeTop = app.frame.minY + 110
-        let safeBottom = app.frame.maxY - 100
-        for _ in 0..<6 {
-            if control.isHittable, control.frame.midY >= safeTop, control.frame.midY <= safeBottom {
+    private func bringCharacterControlIntoView(_ control: XCUIElement, in app: XCUIApplication) throws {
+        let safeTop = app.frame.minY + 105
+        let safeBottom = app.frame.maxY - 56
+        for _ in 0..<8 {
+            if control.exists, control.isHittable,
+               control.frame.maxY >= safeTop, control.frame.minY <= safeBottom {
                 return
             }
-            let scrollUp = control.exists && control.frame.midY < safeTop
-            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: scrollUp ? 0.33 : 0.72))
-            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: scrollUp ? 0.70 : 0.33))
+            let scrollUp = control.exists && control.frame.maxY < safeTop
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: scrollUp ? 0.25 : 0.81))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: scrollUp ? 0.81 : 0.25))
             start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
         }
-        XCTAssertTrue(control.isHittable)
+        _ = try XCTUnwrap(control.isHittable ? control : nil, "Control is outside the visible detail page")
     }
 
     func testAppointmentDateSelectionCanBeConfirmedWithoutFollowToggle() {
