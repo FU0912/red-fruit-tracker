@@ -71,6 +71,7 @@ struct RootView: View {
     @AppStorage("redFruitTracker.automaticFileBackupFailureAcknowledged") private var acknowledgedAutomaticBackupFailure = ""
 
     @State private var selectedTab = 0
+    @State private var isShowingCharacterRanking = false
     @State private var isShowingAdd = false
     @State private var isShowingPerformanceDiagnostics = false
     @State private var fileBackupFeedback: String?
@@ -92,35 +93,41 @@ struct RootView: View {
     @State private var pendingShareRetryToken = 0
 
     var body: some View {
-        TabView(selection: Binding(
-            get: { selectedTab },
-            set: { tab in
-                updatePerformanceTab(tab)
-                selectedTab = tab
-            }
-        )) {
-            LibraryView(
-                pendingShareURL: pendingShareURL,
-                onAdd: {
-                    PerformanceDiagnostics.shared.requestPage("打开添加作品", destination: "添加作品")
-                    isShowingAdd = true
-                },
-                onQuickPaste: importPastedShare,
-                onPasteShare: importPastedShare,
-                onExportBackup: exportBackup,
-                onImportBackup: { isImportingBackup = true },
-                onOpenPerformanceDiagnostics: { isShowingPerformanceDiagnostics = true }
-            )
-            .tabItem {
-                Label("书架", systemImage: "books.vertical.fill")
-            }
-            .tag(0)
-
-            StatsView()
-                .tabItem {
-                    Label("统计", systemImage: "chart.xyaxis.line")
+        NavigationStack {
+            TabView(selection: Binding(
+                get: { selectedTab },
+                set: { tab in
+                    updatePerformanceTab(tab)
+                    selectedTab = tab
                 }
-                .tag(1)
+            )) {
+                LibraryView(
+                    pendingShareURL: pendingShareURL,
+                    onAdd: {
+                        PerformanceDiagnostics.shared.requestPage("打开添加作品", destination: "添加作品")
+                        isShowingAdd = true
+                    },
+                    onQuickPaste: importPastedShare,
+                    onPasteShare: importPastedShare,
+                    onExportBackup: exportBackup,
+                    onImportBackup: { isImportingBackup = true },
+                    onOpenPerformanceDiagnostics: { isShowingPerformanceDiagnostics = true }
+                )
+                .tabItem {
+                    Label("书架", systemImage: "books.vertical.fill")
+                }
+                .tag(0)
+
+                StatsView { isShowingCharacterRanking = true }
+                    .tabItem {
+                        Label("统计", systemImage: "chart.xyaxis.line")
+                    }
+                    .tag(1)
+            }
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(isPresented: $isShowingCharacterRanking) {
+                CharacterRatingRankingView()
+            }
         }
         .onChange(of: selectedTab) { _, tab in updatePerformanceTab(tab) }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
@@ -1893,6 +1900,8 @@ struct CoverView: View {
 }
 
 private struct StatsView: View {
+    let onOpenCharacterRanking: () -> Void
+
     @Query(sort: [
         SortDescriptor(\SeriesRecord.createdAt, order: .reverse),
         SortDescriptor(\SeriesRecord.sourceSeriesID)
@@ -1913,7 +1922,6 @@ private struct StatsView: View {
     @State private var statisticsInputSnapshot: StatisticsDashboardInput?
     @State private var statisticsInputSnapshotRevision = -1
     @State private var openPage: StatisticsPage?
-    @State private var isShowingCharacterRanking = false
     @State private var statisticsDataRevision = 0
 
     private enum StatisticsPage: Identifiable {
@@ -2112,7 +2120,7 @@ private struct StatsView: View {
                                         "打开统计｜角色评分排行",
                                         destination: "统计｜角色评分排行"
                                     )
-                                    isShowingCharacterRanking = true
+                                    onOpenCharacterRanking()
                                 } label: {
                                     StatTile(
                                         title: "角色评分排行",
@@ -2203,10 +2211,6 @@ private struct StatsView: View {
             .performancePage(PerformanceDiagnostics.statistics)
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
-            .toolbar(.visible, for: .tabBar)
-            .navigationDestination(isPresented: $isShowingCharacterRanking) {
-                CharacterRatingRankingView()
-            }
         }
         .fullScreenCover(item: $openPage) { page in
             Group {

@@ -1052,26 +1052,29 @@ struct SeriesDetailView: View {
     ) -> some View {
         let isExpanded = expandedCharacterID == character.id
 
-        return CharacterReviewSwipeRow(
-            isRevealed: Binding(
-                get: { revealedCharacterID == character.id },
-                set: { reveal in
-                    if reveal {
-                        revealedCharacterID = character.id
-                    } else if revealedCharacterID == character.id {
-                        revealedCharacterID = nil
+        return VStack(alignment: .leading, spacing: 0) {
+            CharacterReviewSwipeRow(
+                isRevealed: Binding(
+                    get: { revealedCharacterID == character.id },
+                    set: { reveal in
+                        if reveal {
+                            revealedCharacterID = character.id
+                        } else if revealedCharacterID == character.id {
+                            revealedCharacterID = nil
+                        }
                     }
-                }
-            ),
-            onDelete: { characterIDToDelete = character.id }
-        ) {
-            VStack(alignment: .leading, spacing: 0) {
+                ),
+                onDelete: { characterIDToDelete = character.id }
+            ) {
                 Button {
                     focusedCharacterField = nil
                     dismissCharacterKeyboard()
                     withAnimation(.easeInOut(duration: 0.18)) {
-                        expandedCharacterID = isExpanded ? nil : character.id
-                        revealedCharacterID = nil
+                        if revealedCharacterID != nil {
+                            revealedCharacterID = nil
+                        } else {
+                            expandedCharacterID = expandedCharacterID == character.id ? nil : character.id
+                        }
                     }
                 } label: {
                     HStack(spacing: 8) {
@@ -1094,54 +1097,54 @@ struct SeriesDetailView: View {
                             .foregroundStyle(.white.opacity(0.56))
                             .frame(width: 12)
                     }
-                    .frame(minHeight: 48)
+                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityValue(isExpanded ? "已展开" : "已收起")
                 .accessibilityIdentifier("character-summary-\(character.id)")
+                .background(DetailTheme.background)
+            }
 
-                if isExpanded {
-                    ReviewEditor(
-                        initialText: character.review,
-                        placeholder: "写下这个角色的点评",
-                        accessibilityIdentifier: "character-review-\(character.id)",
-                        usesDarkAppearance: true,
-                        minimumLines: 2,
-                        characters: mentionableCharacters(characters),
-                        mentionSession: reviewMentions,
-                        onCommit: { value in
-                            updateCharacter(character.id, personal: personal) {
-                                $0.review = value
-                            }
-                        }
-                    )
-                    .padding(.top, 2)
-
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) {
-                            characterNameField(for: character)
-                                .frame(minWidth: 84)
-                            characterIdentityControl(for: character, personal: personal)
-                            characterScoreEditor(for: character, personal: personal)
-                        }
-
-                        VStack(alignment: .leading, spacing: 0) {
-                            characterNameField(for: character)
-                            HStack(spacing: 8) {
-                                characterIdentityControl(for: character, personal: personal)
-                                Spacer(minLength: 0)
-                                characterScoreEditor(for: character, personal: personal)
-                            }
+            if isExpanded {
+                ReviewEditor(
+                    initialText: character.review,
+                    placeholder: "写下这个角色的点评",
+                    accessibilityIdentifier: "character-review-\(character.id)",
+                    usesDarkAppearance: true,
+                    minimumLines: 2,
+                    characters: mentionableCharacters(characters),
+                    mentionSession: reviewMentions,
+                    onCommit: { value in
+                        updateCharacter(character.id, personal: personal) {
+                            $0.review = value
                         }
                     }
-                    .padding(.bottom, 2)
+                )
+                .padding(.top, 2)
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        characterNameField(for: character)
+                            .frame(minWidth: 84)
+                        characterIdentityControl(for: character, personal: personal)
+                        characterScoreEditor(for: character, personal: personal)
+                    }
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        characterNameField(for: character)
+                        HStack(spacing: 8) {
+                            characterIdentityControl(for: character, personal: personal)
+                            Spacer(minLength: 0)
+                            characterScoreEditor(for: character, personal: personal)
+                        }
+                    }
                 }
+                .padding(.bottom, 2)
             }
-            .foregroundStyle(.white)
-            .environment(\.colorScheme, .dark)
-            .background(DetailTheme.background)
         }
+        .foregroundStyle(.white)
+        .environment(\.colorScheme, .dark)
         .accessibilityIdentifier("character-review-entry-\(character.id)")
     }
 
