@@ -1043,15 +1043,34 @@ struct SeriesDetailView: View {
             }
             .foregroundStyle(.white)
 
-            ForEach(characters) { character in
-                characterReviewRow(character, personal: personal, characters: characters)
-                    .id(character.id)
-
-                if character.id != characters.last?.id {
-                    Divider()
-                        .overlay(Color.white.opacity(0.10))
-                        .padding(.leading, 36)
+            CharacterReviewReorderList(characters: characters, onMove: { order in
+                saveCharacterOrder(order, for: personal)
+            }) { character, isDragging, reorder in
+                characterReviewRow(
+                    character, personal: personal, characters: characters, isDragging: isDragging, reorder: reorder
+                )
+            } preview: { character in
+                HStack(spacing: 4) {
+                    CharacterIdentityAvatar(identity: character.identity)
+                        .padding(.trailing, 4)
+                    Text(character.name.isEmpty ? "未命名角色" : character.name)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    CharacterIdentityBadge(title: character.identity.isEmpty ? "选择身份" : character.identity)
+                        .frame(maxWidth: 76, alignment: .leading)
+                        .fixedSize(horizontal: true, vertical: false)
+                    characterReviewPreview(for: character)
+                    Spacer(minLength: 0)
+                    Text(character.rating.map { String(format: "%.1f", $0) } ?? "—")
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .frame(width: 44, alignment: .trailing)
+                    Image(systemName: "line.3.horizontal")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.56))
+                        .frame(width: 32, alignment: .trailing)
                 }
+                .foregroundStyle(.white)
+                .environment(\.colorScheme, .dark)
             }
         }
     }
@@ -1059,7 +1078,9 @@ struct SeriesDetailView: View {
     private func characterReviewRow(
         _ character: CharacterReview,
         personal: PersonalRecord,
-        characters: [CharacterReview]
+        characters: [CharacterReview],
+        isDragging: Bool,
+        reorder: ((CharacterRowReorderEvent) -> Void)?
     ) -> some View {
         let isExpanded = expandedCharacterID == character.id
 
@@ -1075,47 +1096,52 @@ struct SeriesDetailView: View {
                         }
                     }
                 ),
+                onReorder: reorder.map { action in
+                    { event in
+                        if case .began = event {
+                            focusedCharacterField = nil
+                            dismissCharacterKeyboard()
+                            revealedCharacterID = nil
+                        }
+                        action(event)
+                    }
+                },
                 onDelete: { characterIDToDelete = character.id }
             ) {
-                Button {
-                    focusedCharacterField = nil
-                    dismissCharacterKeyboard()
-                    if revealedCharacterID != nil {
-                        revealedCharacterID = nil
-                    } else {
-                        expandedCharacterID = expandedCharacterID == character.id ? nil : character.id
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        CharacterIdentityAvatar(identity: character.identity)
-                        HStack(spacing: 4) {
-                            Text(character.name.isEmpty ? "未命名角色" : character.name)
-                                .font(.subheadline.weight(.semibold))
-                                .lineLimit(1)
-                            if !character.identity.isEmpty {
-                                CharacterIdentityBadge(title: character.identity)
-                            }
-                        }
-                        Spacer(minLength: 4)
-                        Text(character.rating.map { String(format: "%.1f", $0) } ?? "—")
-                            .font(.subheadline.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(.white.opacity(character.rating == nil ? 0.60 : 1))
-                            .frame(minWidth: 32, alignment: .trailing)
+                HStack(spacing: 4) {
+                    CharacterIdentityAvatar(identity: character.identity)
+                        .padding(.trailing, 4)
+                        .onTapGesture { toggleCharacterReview(character.id) }
+                    characterNameField(for: character)
+                    characterIdentityControl(for: character, personal: personal)
+                    characterReviewPreview(for: character)
+                        .onTapGesture { toggleCharacterReview(character.id) }
+                    Spacer(minLength: 0)
+                        .contentShape(Rectangle())
+                        .onTapGesture { toggleCharacterReview(character.id) }
+                    characterScoreEditor(for: character, personal: personal)
+                    Button {
+                        toggleCharacterReview(character.id)
+                    } label: {
                         Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.56))
-                            .frame(width: 12)
+                            .frame(width: 32, height: 44, alignment: .trailing)
+                            .contentShape(Rectangle())
                     }
-                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(character.name.isEmpty ? "未命名角色" : character.name)
+                    .accessibilityHint("展开或收起角色点评")
+                    .accessibilityValue(isExpanded ? "已展开" : "已收起")
+                    .accessibilityIdentifier("character-summary-\(character.id)")
                 }
-                .buttonStyle(.plain)
-                .accessibilityValue(isExpanded ? "已展开" : "已收起")
-                .accessibilityIdentifier("character-summary-\(character.id)")
+                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
                 .background(DetailTheme.background)
             }
+            .opacity(isDragging ? 0.001 : 1)
+            .accessibilityHidden(isDragging)
 
-            if isExpanded {
+            if isExpanded && !isDragging {
                 ReviewEditor(
                     initialText: character.review,
                     placeholder: "写下这个角色的点评",
@@ -1131,45 +1157,66 @@ struct SeriesDetailView: View {
                     }
                 )
                 .padding(.top, 2)
-
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        characterNameField(for: character)
-                            .frame(minWidth: 84)
-                        characterIdentityControl(for: character, personal: personal)
-                        characterScoreEditor(for: character, personal: personal)
-                    }
-
-                    VStack(alignment: .leading, spacing: 0) {
-                        characterNameField(for: character)
-                        HStack(spacing: 8) {
-                            characterIdentityControl(for: character, personal: personal)
-                            Spacer(minLength: 0)
-                            characterScoreEditor(for: character, personal: personal)
-                        }
-                    }
-                }
-                .padding(.bottom, 2)
             }
         }
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
     }
 
+    private func toggleCharacterReview(_ id: String) {
+        focusedCharacterField = nil
+        dismissCharacterKeyboard()
+        if revealedCharacterID != nil {
+            revealedCharacterID = nil
+        } else {
+            expandedCharacterID = expandedCharacterID == id ? nil : id
+        }
+    }
+
+    @ViewBuilder
+    private func characterReviewPreview(for character: CharacterReview) -> some View {
+        let preview = character.review.split(whereSeparator: \.isNewline)
+            .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !preview.isEmpty {
+            Text(preview)
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.62))
+                .lineLimit(1)
+                .padding(.leading, 4)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+                .accessibilityIdentifier("character-review-preview-\(character.id)")
+        }
+    }
+
+    @ViewBuilder
     private func characterNameField(for character: CharacterReview) -> some View {
-        TextField(
-            "角色名称",
-            text: characterNameBinding(for: character),
-            prompt: Text("角色名称").foregroundColor(.white.opacity(0.68))
-        )
-        .textFieldStyle(.plain)
-        .font(.subheadline)
-        .padding(.horizontal, 8)
-        .frame(minHeight: 44)
-        .focused($focusedCharacterField, equals: .name(character.id))
-        .submitLabel(.done)
-        .onSubmit { focusedCharacterField = nil }
-        .accessibilityIdentifier("character-name-\(character.id)")
+        if characterNameDrafts[character.id] != nil {
+            TextField("角色名称", text: characterNameBinding(for: character))
+                .textFieldStyle(.plain)
+                .font(.subheadline.weight(.semibold))
+                .frame(minWidth: 72, maxWidth: 114, minHeight: 44)
+                .layoutPriority(1)
+                .focused($focusedCharacterField, equals: .name(character.id))
+                .onAppear { focusedCharacterField = .name(character.id) }
+                .submitLabel(.done)
+                .onSubmit { focusedCharacterField = nil }
+                .accessibilityIdentifier("character-name-\(character.id)")
+        } else {
+            Button {
+                characterNameDrafts[character.id] = character.name
+            } label: {
+                Text(character.name.isEmpty ? "未命名角色" : character.name)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("编辑角色名称")
+            .accessibilityIdentifier("edit-character-name-\(character.id)")
+        }
     }
 
     private func characterScoreEditor(for character: CharacterReview, personal: PersonalRecord) -> some View {
@@ -1181,7 +1228,6 @@ struct SeriesDetailView: View {
         ) { value in
             updateCharacter(character.id, personal: personal) { $0.rating = value }
         }
-        .frame(width: 92)
     }
 
     private func dismissCharacterKeyboard() {
@@ -1221,6 +1267,8 @@ struct SeriesDetailView: View {
                 }
             } label: {
                 CharacterIdentityBadge(title: character.identity.isEmpty ? "选择身份" : character.identity)
+                    .frame(maxWidth: 76, alignment: .leading)
+                    .fixedSize(horizontal: true, vertical: false)
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
             }
@@ -1296,6 +1344,20 @@ struct SeriesDetailView: View {
         savePersonalChanges()
     }
 
+    private func saveCharacterOrder(_ ids: [String], for personal: PersonalRecord) {
+        var ratings = CharacterRatings.decode(personal.characterRatingsJSON)
+        ratings.migrateLegacyRolesIfNeeded()
+        let current = ratings.characters
+        let byID = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        guard ids.count == current.count, Set(ids) == Set(byID.keys),
+              ids != current.map(\.id) else { return }
+
+        ratings.characters = ids.compactMap { byID[$0] }
+        personal.characterRatingsJSON = ratings.encodedJSON
+        personal.updatedAt = .now
+        savePersonalChanges()
+    }
+
     private func updateCharacter(
         _ id: String,
         personal: PersonalRecord,
@@ -1304,7 +1366,9 @@ struct SeriesDetailView: View {
         var ratings = CharacterRatings.decode(personal.characterRatingsJSON)
         ratings.migrateLegacyRolesIfNeeded()
         guard let index = ratings.characters.firstIndex(where: { $0.id == id }) else { return }
+        let previous = ratings.characters[index]
         update(&ratings.characters[index])
+        guard ratings.characters[index] != previous else { return }
         personal.characterRatingsJSON = ratings.encodedJSON
         personal.updatedAt = .now
         savePersonalChanges()
@@ -3250,8 +3314,30 @@ private struct RatingScorePicker: View {
     }
 
     var body: some View {
+        Group {
+            if isCompact {
+                ratingFields
+            } else {
+                ratingFields
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier(accessibilityIdentifier)
+            }
+        }
+        .onChange(of: initialRating) { _, value in
+            guard !isFocused else { return }
+            draft = value.map { String(format: "%.1f", $0) } ?? ""
+        }
+        .onChange(of: isFocused) { wasFocused, focused in
+            PerformanceDiagnostics.shared.action(focused ? "开始输入评分" : "结束输入评分", sampleNextFrame: true)
+            if wasFocused && !focused { commitDraft() }
+        }
+    }
+
+    private var ratingFields: some View {
         HStack(spacing: isCompact ? 2 : 10) {
-            if !isCompact {
+            if isCompact {
+                if isFocused && !draft.isEmpty { clearRatingButton }
+            } else {
                 Label(title, systemImage: "number")
                     .font(.subheadline.weight(.semibold))
                 Spacer(minLength: 8)
@@ -3259,12 +3345,13 @@ private struct RatingScorePicker: View {
             TextField(
                 "",
                 text: $draft,
-                prompt: Text(isCompact ? "评分" : "未评分")
+                prompt: Text(isCompact ? "—" : "未评分")
                     .foregroundColor(
                         usesDarkAppearance ? Color.white.opacity(0.62) : Color.secondary
                     )
             )
-                .font(.system(.body, design: .rounded).weight(.semibold))
+                .font(isCompact ? .subheadline.weight(.semibold) : .system(.body, design: .rounded).weight(.semibold))
+                .textFieldStyle(.plain)
                 .foregroundStyle(usesDarkAppearance ? Color.white : Color.primary)
                 .keyboardType(.decimalPad)
                 .multilineTextAlignment(.trailing)
@@ -3273,24 +3360,13 @@ private struct RatingScorePicker: View {
                 .submitLabel(.done)
                 .accessibilityLabel(isCompact ? "角色评分" : title)
                 .accessibilityIdentifier(inputAccessibilityIdentifier)
-                .frame(minWidth: isCompact ? 40 : 56, minHeight: AppLayout.minimumControlHeight)
+                .frame(minWidth: isCompact ? 44 : 56, minHeight: AppLayout.minimumControlHeight)
+                .frame(width: isCompact ? 44 : nil)
                 .onSubmit(commitDraft)
 
-            if !draft.isEmpty {
-                Button {
-                    draft = ""
-                    onCommit(nil)
-                    isFocused = false
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(usesDarkAppearance ? Color.white.opacity(0.82) : Color.secondary)
-                        .frame(width: isCompact ? 24 : AppLayout.minimumControlHeight, height: AppLayout.minimumControlHeight)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("清除评分")
-            }
+            if !isCompact && !draft.isEmpty { clearRatingButton }
         }
-        .frame(maxWidth: .infinity, minHeight: AppLayout.minimumControlHeight, alignment: .leading)
+        .frame(maxWidth: isCompact ? nil : .infinity, minHeight: AppLayout.minimumControlHeight, alignment: .leading)
         .padding(.horizontal, isCompact ? 0 : 12)
         .background(
             isCompact
@@ -3300,16 +3376,21 @@ private struct RatingScorePicker: View {
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .foregroundStyle(usesDarkAppearance ? Color.white : Color.primary)
         .tint(usesDarkAppearance ? DetailTheme.accent : Color.accentColor)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(accessibilityIdentifier)
-        .onChange(of: initialRating) { _, value in
-            guard !isFocused else { return }
-            draft = value.map { String(format: "%.1f", $0) } ?? ""
+    }
+
+    private var clearRatingButton: some View {
+        Button {
+            draft = ""
+            onCommit(nil)
+            isFocused = false
+        } label: {
+            Image(systemName: "xmark.circle.fill")
+                .foregroundStyle(usesDarkAppearance ? Color.white.opacity(0.82) : Color.secondary)
+                .frame(width: isCompact ? 24 : AppLayout.minimumControlHeight, height: AppLayout.minimumControlHeight)
         }
-        .onChange(of: isFocused) { wasFocused, focused in
-            PerformanceDiagnostics.shared.action(focused ? "开始输入评分" : "结束输入评分", sampleNextFrame: true)
-            if wasFocused && !focused { commitDraft() }
-        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("清除评分")
+        .accessibilityIdentifier("\(accessibilityIdentifier)-clear")
     }
 
     private var inputAccessibilityIdentifier: String {

@@ -384,12 +384,30 @@ final class RedFruitTrackerUITests: XCTestCase {
         XCTAssertEqual(newCharacter.value as? String, "已展开")
 
         let characterID = String(newCharacter.identifier.dropFirst("character-summary-".count))
+        try bringCharacterControlIntoView(newCharacter, in: app)
+        newCharacter.tap()
+        XCTAssertEqual(newCharacter.value as? String, "已收起")
+        let nameButton = app.buttons["edit-character-name-\(characterID)"]
+        try bringCharacterControlIntoView(nameButton, in: app)
+        nameButton.tap()
         let name = app.textFields["character-name-\(characterID)"]
-        try bringCharacterControlIntoView(name, in: app)
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
         XCTAssertFalse(app.navigationBars["添加角色"].exists)
-        name.tap()
         name.typeText("Luna\n")
-        XCTAssertEqual(name.value as? String, "Luna")
+        XCTAssertTrue(nameButton.waitForExistence(timeout: 5))
+        XCTAssertEqual(nameButton.label, "Luna")
+
+        let identity = app.buttons["character-identity-\(characterID)"]
+        identity.tap()
+        app.buttons["女配"].tap()
+        XCTAssertEqual(identity.label, "女配")
+
+        let score = app.textFields["character-rating-\(characterID)-input"]
+        score.tap()
+        score.typeText("9.4")
+        newCharacter.tap()
+        XCTAssertEqual(score.value as? String, "9.4")
+        XCTAssertEqual(newCharacter.value as? String, "已展开")
 
         let characterReview = app.textViews["character-review-\(characterID)"]
         XCTAssertTrue(characterReview.waitForExistence(timeout: 5))
@@ -402,6 +420,12 @@ final class RedFruitTrackerUITests: XCTestCase {
         XCTAssertTrue(app.buttons["review-mention-\(characterID)"].exists)
         firstMention.tap()
         XCTAssertTrue((characterReview.value as? String)?.contains("@沈无涯") == true)
+        try bringCharacterControlIntoView(newCharacter, in: app)
+        newCharacter.tap()
+        let preview = app.staticTexts["character-review-preview-\(characterID)"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertTrue(preview.label.contains("@沈无涯"))
+        XCTAssertFalse(characterReview.exists)
 
         let totalReview = app.textViews["personal-review-input"]
         for _ in 0..<3 where !totalReview.isHittable { app.swipeUp() }
@@ -480,6 +504,20 @@ final class RedFruitTrackerUITests: XCTestCase {
         row.tap()
         XCTAssertTrue(review.waitForNonExistence(timeout: 5))
         XCTAssertEqual(row.value as? String, "已收起")
+
+        let femaleLead = app.buttons["character-summary-ui-fixture-female-lead"]
+        try bringCharacterControlIntoView(femaleLead, in: app)
+        XCTAssertLessThan(row.frame.midY, femaleLead.frame.midY)
+        let femaleAvatar = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: 30, dy: femaleLead.frame.midY - app.frame.minY))
+        let aboveMale = femaleAvatar.withOffset(CGVector(dx: 0, dy: row.frame.midY - femaleLead.frame.midY - 22))
+        femaleAvatar.press(forDuration: 0.6, thenDragTo: aboveMale, withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertLessThan(femaleLead.frame.midY, row.frame.midY)
+
+        app.navigationBars.buttons.firstMatch.tap()
+        card.tap()
+        try bringCharacterControlIntoView(row, in: app)
+        XCTAssertLessThan(femaleLead.frame.midY, row.frame.midY)
 
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = "compact-character-rows"
