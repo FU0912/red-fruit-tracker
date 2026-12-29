@@ -776,7 +776,7 @@ struct SeriesDetailView: View {
                         placeholder: "写下整部漫剧的感受",
                         accessibilityIdentifier: "personal-review-input",
                         usesDarkAppearance: true,
-                        characters: characters,
+                        characters: mentionableCharacters(characters),
                         mentionSession: reviewMentions,
                         onCommit: { value in
                             commitPersonalReview(value, for: personalRecord)
@@ -1125,7 +1125,7 @@ struct SeriesDetailView: View {
                         accessibilityIdentifier: "character-review-\(character.id)",
                         usesDarkAppearance: true,
                         minimumLines: 2,
-                        characters: characters,
+                        characters: mentionableCharacters(characters),
                         mentionSession: reviewMentions,
                         onCommit: { value in
                             updateCharacter(character.id, personal: personal) {
@@ -1186,6 +1186,19 @@ struct SeriesDetailView: View {
             }
             .accessibilityLabel(character.identity.isEmpty ? "选择身份" : character.identity)
             .accessibilityIdentifier("character-identity-\(character.id)")
+        }
+    }
+
+    private func mentionableCharacters(_ characters: [CharacterReview]) -> [CharacterReview] {
+        characters.map { character in
+            var currentCharacter = character
+            if let nameDraft = characterNameDrafts[character.id] {
+                currentCharacter.name = nameDraft
+            }
+            if let identityDraft = characterIdentityDrafts[character.id] {
+                currentCharacter.identity = identityDraft
+            }
+            return currentCharacter
         }
     }
 

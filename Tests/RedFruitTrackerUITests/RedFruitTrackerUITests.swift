@@ -418,6 +418,9 @@ final class RedFruitTrackerUITests: XCTestCase {
 
         app.tabBars.buttons["统计"].tap()
         let rankingEntry = app.buttons["stats-character-rating-ranking"]
+        for _ in 0..<4 {
+            app.swipeUp()
+        }
         XCTAssertTrue(rankingEntry.waitForExistence(timeout: 5))
         rankingEntry.tap()
         let ranking = app.navigationBars["角色评分排行"]
