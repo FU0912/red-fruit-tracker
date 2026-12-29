@@ -37,6 +37,7 @@ struct SeriesDetailView: View {
     @State private var isShowingSeriesEdit = false
     @State private var revealedCharacterID: String?
     @State private var expandedCharacterID: String?
+    @State private var newlyAddedCharacterID: String?
     @State private var reviewMentions = ReviewMentionSession()
     @State private var characterIDToDelete: String?
     @State private var characterNameDrafts: [String: String] = [:]
@@ -95,20 +96,29 @@ struct SeriesDetailView: View {
 
     var body: some View {
         let performancePage = PerformanceDiagnostics.detail(series.title)
-        ScrollView {
-            VStack(alignment: .leading, spacing: AppLayout.sectionSpacing) {
-                detailHeader
-                introSection
-                if isShowingRelatedWorks {
-                    relatedWorksSection
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: AppLayout.sectionSpacing) {
+                    detailHeader
+                    introSection
+                    if isShowingRelatedWorks {
+                        relatedWorksSection
+                    }
+                    RelatedScreenshotSection(series: series, allowsFileAttachments: allowsFileAttachments)
+                    personalSection()
                 }
-                RelatedScreenshotSection(series: series, allowsFileAttachments: allowsFileAttachments)
-                personalSection()
+                .padding(.horizontal, AppLayout.pageInset)
+                .padding(.top, 12)
+                .padding(.bottom, 24)
+                .background(PerformanceScrollProbe(page: performancePage))
             }
-            .padding(.horizontal, AppLayout.pageInset)
-            .padding(.top, 12)
-            .padding(.bottom, 24)
-            .background(PerformanceScrollProbe(page: performancePage))
+            .onChange(of: newlyAddedCharacterID) { _, id in
+                guard let id else { return }
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    proxy.scrollTo(id, anchor: .center)
+                }
+                newlyAddedCharacterID = nil
+            }
         }
         .performancePage(performancePage)
         .scrollIndicators(.hidden)
@@ -1035,6 +1045,7 @@ struct SeriesDetailView: View {
 
             ForEach(characters) { character in
                 characterReviewRow(character, personal: personal, characters: characters)
+                    .id(character.id)
 
                 if character.id != characters.last?.id {
                     Divider()
@@ -1069,12 +1080,10 @@ struct SeriesDetailView: View {
                 Button {
                     focusedCharacterField = nil
                     dismissCharacterKeyboard()
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        if revealedCharacterID != nil {
-                            revealedCharacterID = nil
-                        } else {
-                            expandedCharacterID = expandedCharacterID == character.id ? nil : character.id
-                        }
+                    if revealedCharacterID != nil {
+                        revealedCharacterID = nil
+                    } else {
+                        expandedCharacterID = expandedCharacterID == character.id ? nil : character.id
                     }
                 } label: {
                     HStack(spacing: 8) {
@@ -1284,6 +1293,7 @@ struct SeriesDetailView: View {
         expandedCharacterID = character.id
         personal.characterRatingsJSON = ratings.encodedJSON
         personal.updatedAt = .now
+        newlyAddedCharacterID = character.id
         savePersonalChanges()
     }
 
