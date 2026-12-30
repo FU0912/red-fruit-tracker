@@ -125,6 +125,8 @@ struct RootView: View {
                     .tag(1)
             }
             .toolbar(.hidden, for: .navigationBar)
+            .toolbarBackground(Color(uiColor: .systemBackground), for: .tabBar)
+            .toolbarBackground(.visible, for: .tabBar)
             .navigationDestination(isPresented: $isShowingCharacterRanking) {
                 CharacterRatingRankingView()
             }

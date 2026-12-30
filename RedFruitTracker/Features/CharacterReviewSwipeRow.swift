@@ -25,9 +25,9 @@ struct CharacterIdentityAvatar: View {
 
     var body: some View {
         Image(systemName: appearance.symbol)
-            .font(.system(size: 13, weight: .semibold))
+            .font(.system(size: 16, weight: .semibold))
             .foregroundStyle(appearance.tint)
-            .frame(width: 28, height: 28)
+            .frame(width: 34, height: 34)
             .background(appearance.tint.opacity(0.16), in: Circle())
             .accessibilityHidden(true)
     }
@@ -38,12 +38,12 @@ struct CharacterIdentityBadge: View {
 
     var body: some View {
         Text(title)
-            .font(.caption2.weight(.medium))
+            .font(.caption.weight(.medium))
             .foregroundStyle(.secondary)
             .lineLimit(1)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 2)
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
     }
 }
 

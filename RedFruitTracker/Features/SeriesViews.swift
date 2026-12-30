@@ -1032,7 +1032,7 @@ struct SeriesDetailView: View {
                     addCharacter(to: personal)
                 } label: {
                     Label("添加角色", systemImage: "plus")
-                        .font(.caption.weight(.semibold))
+                        .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 8)
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
@@ -1054,7 +1054,7 @@ struct SeriesDetailView: View {
                     CharacterIdentityAvatar(identity: character.identity)
                         .padding(.trailing, 4)
                     Text(character.name.isEmpty ? "未命名角色" : character.name)
-                        .font(.subheadline.weight(.semibold))
+                        .font(.body.weight(.semibold))
                         .lineLimit(1)
                     CharacterIdentityBadge(title: character.identity.isEmpty ? "选择身份" : character.identity)
                         .frame(maxWidth: 76, alignment: .leading)
@@ -1062,10 +1062,10 @@ struct SeriesDetailView: View {
                     characterReviewPreview(for: character)
                     Spacer(minLength: 0)
                     Text(character.rating.map { String(format: "%.1f", $0) } ?? "—")
-                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .font(.system(.body, design: .rounded).weight(.semibold).monospacedDigit())
                         .frame(width: 44, alignment: .trailing)
                     Image(systemName: "line.3.horizontal")
-                        .font(.caption2.weight(.semibold))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.56))
                         .frame(width: 32, alignment: .trailing)
                 }
@@ -1124,9 +1124,9 @@ struct SeriesDetailView: View {
                         toggleCharacterReview(character.id)
                     } label: {
                         Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                            .font(.caption2.weight(.semibold))
+                            .font(.footnote.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.56))
-                            .frame(width: 32, height: 44, alignment: .trailing)
+                            .frame(width: 32, height: 52, alignment: .trailing)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1135,7 +1135,7 @@ struct SeriesDetailView: View {
                     .accessibilityValue(isExpanded ? "已展开" : "已收起")
                     .accessibilityIdentifier("character-summary-\(character.id)")
                 }
-                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
                 .background(DetailTheme.background)
             }
             .opacity(isDragging ? 0.001 : 1)
@@ -1147,7 +1147,7 @@ struct SeriesDetailView: View {
                     placeholder: "写下这个角色的点评",
                     accessibilityIdentifier: "character-review-\(character.id)",
                     usesDarkAppearance: true,
-                    minimumLines: 2,
+                    minimumLines: 5,
                     characters: mentionableCharacters(characters),
                     mentionSession: reviewMentions,
                     onCommit: { value in
@@ -1180,11 +1180,11 @@ struct SeriesDetailView: View {
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !preview.isEmpty {
             Text(preview)
-                .font(.caption)
+                .font(.footnote)
                 .foregroundStyle(.white.opacity(0.62))
                 .lineLimit(1)
                 .padding(.leading, 4)
-                .frame(minHeight: 44)
+                .frame(minHeight: 52)
                 .contentShape(Rectangle())
                 .accessibilityIdentifier("character-review-preview-\(character.id)")
         }
@@ -1195,8 +1195,8 @@ struct SeriesDetailView: View {
         if characterNameDrafts[character.id] != nil {
             TextField("角色名称", text: characterNameBinding(for: character))
                 .textFieldStyle(.plain)
-                .font(.subheadline.weight(.semibold))
-                .frame(minWidth: 72, maxWidth: 114, minHeight: 44)
+                .font(.body.weight(.semibold))
+                .frame(minWidth: 72, maxWidth: 114, minHeight: 52)
                 .layoutPriority(1)
                 .focused($focusedCharacterField, equals: .name(character.id))
                 .onAppear { focusedCharacterField = .name(character.id) }
@@ -1208,9 +1208,9 @@ struct SeriesDetailView: View {
                 characterNameDrafts[character.id] = character.name
             } label: {
                 Text(character.name.isEmpty ? "未命名角色" : character.name)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.body.weight(.semibold))
                     .lineLimit(1)
-                    .frame(minHeight: 44)
+                    .frame(minHeight: 52)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1242,10 +1242,10 @@ struct SeriesDetailView: View {
         if characterIdentityDrafts[character.id] != nil {
             TextField("自定义", text: characterIdentityBinding(for: character))
                 .textFieldStyle(.plain)
-                .font(.subheadline)
+                .font(.body)
                 .foregroundStyle(.white)
                 .frame(width: 76)
-                .frame(minHeight: 38)
+                .frame(minHeight: 52)
                 .focused($focusedCharacterField, equals: .identity(character.id))
                 .onAppear { focusedCharacterField = .identity(character.id) }
                 .onSubmit { focusedCharacterField = nil }
@@ -1269,7 +1269,7 @@ struct SeriesDetailView: View {
                 CharacterIdentityBadge(title: character.identity.isEmpty ? "选择身份" : character.identity)
                     .frame(maxWidth: 76, alignment: .leading)
                     .fixedSize(horizontal: true, vertical: false)
-                    .frame(minHeight: 44)
+                    .frame(minHeight: 52)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel(character.identity.isEmpty ? "选择身份" : character.identity)
@@ -3350,7 +3350,7 @@ private struct RatingScorePicker: View {
                         usesDarkAppearance ? Color.white.opacity(0.62) : Color.secondary
                     )
             )
-                .font(isCompact ? .subheadline.weight(.semibold) : .system(.body, design: .rounded).weight(.semibold))
+                .font(.system(.body, design: .rounded).weight(.semibold))
                 .textFieldStyle(.plain)
                 .foregroundStyle(usesDarkAppearance ? Color.white : Color.primary)
                 .keyboardType(.decimalPad)
