@@ -125,8 +125,6 @@ struct RootView: View {
                     .tag(1)
             }
             .toolbar(.hidden, for: .navigationBar)
-            .toolbarBackground(Color(uiColor: .systemBackground), for: .tabBar)
-            .toolbarBackground(.visible, for: .tabBar)
             .navigationDestination(isPresented: $isShowingCharacterRanking) {
                 CharacterRatingRankingView()
             }
@@ -742,6 +740,8 @@ private struct LibraryView: View {
             }
             .performancePage(PerformanceDiagnostics.library)
             .toolbar(.hidden, for: .navigationBar)
+            .toolbarBackground(Color(uiColor: .systemBackground), for: .tabBar)
+            .toolbarBackground(.visible, for: .tabBar)
             .overlay(alignment: .bottomTrailing) {
                 VStack(spacing: 10) {
                     LibraryQuickScrollControls(
@@ -2213,6 +2213,8 @@ private struct StatsView: View {
             .performancePage(PerformanceDiagnostics.statistics)
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
+            .toolbarBackground(Color(uiColor: .systemBackground), for: .tabBar)
+            .toolbarBackground(.visible, for: .tabBar)
         }
         .fullScreenCover(item: $openPage) { page in
             Group {
