@@ -889,6 +889,7 @@ private struct LibraryHeader: View {
     let onExportBackup: () -> Void
     let onImportBackup: () -> Void
     let onOpenPerformanceDiagnostics: () -> Void
+    let onOpenServerSync: () -> Void
     @FocusState private var isSearchFocused: Bool
 
     private var lastBackupText: String {
