@@ -81,6 +81,20 @@ class AnalysisJobRequest(BaseModel):
     options: dict[str, Any] = Field(default_factory=dict)
 
 
+class SyncSnapshotRequest(BaseModel):
+    schema_version: int = Field(default=1, alias="schemaVersion")
+    exported_at: str = Field(alias="exportedAt")
+    series: list[dict[str, Any]] = Field(default_factory=list)
+    seasons: list[dict[str, Any]] = Field(default_factory=list)
+    episodes: list[dict[str, Any]] = Field(default_factory=list)
+    personal_records: list[dict[str, Any]] = Field(default_factory=list, alias="personalRecords")
+    official_snapshots: list[dict[str, Any]] = Field(default_factory=list, alias="officialSnapshots")
+    import_inbox_items: list[dict[str, Any]] = Field(default_factory=list, alias="importInboxItems")
+    update_notifications: list[dict[str, Any]] = Field(default_factory=list, alias="updateNotifications")
+
+    model_config = {"populate_by_name": True}
+
+
 @app.on_event("startup")
 def startup() -> None:
     initialize_database()
@@ -262,3 +276,55 @@ def get_analysis_job(
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
     }
+
+
+@app.get("/api/v1/sync/snapshot")
+def get_sync_snapshot(
+    x_api_key: str | None = Header(default=None),
+) -> dict[str, Any]:
+    require_token(x_api_key)
+    with connect() as connection:
+        row = connection.execute(
+            "SELECT payload, updated_at FROM records WHERE id = ? AND record_type = ?",
+            ("library-snapshot", "librarySnapshot"),
+        ).fetchone()
+    if row is None:
+        return {"snapshot": None, "updatedAt": None}
+    return {"snapshot": json.loads(row["payload"]), "updatedAt": row["updated_at"]}
+
+
+@app.put("/api/v1/sync/snapshot")
+def put_sync_snapshot(
+    request: SyncSnapshotRequest,
+    x_api_key: str | None = Header(default=None),
+) -> dict[str, Any]:
+    require_token(x_api_key)
+    if request.schema_version != 1:
+        raise HTTPException(status_code=400, detail="unsupported snapshot schema")
+
+    now = utc_now()
+    payload = request.model_dump(by_alias=True, exclude_none=True)
+    with connect() as connection:
+        existing = connection.execute(
+            "SELECT revision FROM records WHERE id = ?", ("library-snapshot",)
+        ).fetchone()
+        next_revision = (existing["revision"] if existing else 0) + 1
+        connection.execute(
+            """
+            INSERT INTO records (id, record_type, payload, revision, updated_at, deleted)
+            VALUES (?, ?, ?, ?, ?, 0)
+            ON CONFLICT(id) DO UPDATE SET
+                payload = excluded.payload,
+                revision = excluded.revision,
+                updated_at = excluded.updated_at,
+                deleted = 0
+            """,
+            (
+                "library-snapshot",
+                "librarySnapshot",
+                json.dumps(payload, ensure_ascii=False),
+                next_revision,
+                now,
+            ),
+        )
+    return {"revision": next_revision, "updatedAt": now}
