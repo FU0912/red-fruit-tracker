@@ -1,0 +1,22 @@
+[Unit]
+Description=漫剧记录服务器 API
+After=network.target
+
+[Service]
+Type=simple
+User=redfruit
+Group=redfruit
+WorkingDirectory=/opt/redfruittracker/server
+Environment=RFT_DATA_DIR=/var/lib/redfruittracker
+EnvironmentFile=-/etc/redfruittracker/server.env
+ExecStart=/opt/redfruittracker/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/lib/redfruittracker
+
+[Install]
+WantedBy=multi-user.target
