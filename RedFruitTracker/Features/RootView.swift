@@ -3354,7 +3354,10 @@ struct AddSeriesView: View {
 
         Task {
             do {
-                let metadata = try await PublicMetadataService.shared.fetch(from: url)
+                let metadata = try await PublicMetadataService.shared.fetch(
+                    from: url,
+                    mode: compactAutoImport ? .quickImport : .full
+                )
                 await MainActor.run {
                     guard lastFetchedURL == normalizedURL else { return }
                     detectedTitle = metadata.title ?? TitleNormalizer.fallback(from: url) ?? ""
@@ -3386,7 +3389,7 @@ struct AddSeriesView: View {
                     nextSeasonDateUnknown = metadata.nextSeasonDateUnknown
                     detectedSeasons = metadata.seasons
                     if compactAutoImport {
-                        onCompactAutoImportProgress("已获取封面和基本信息，正在读取季集…", 0.72)
+                        onCompactAutoImportProgress("资料已读取，正在保存到书架…", 0.72)
                     }
                     includeFirstSeason = false
                     let coverNotice = metadata.coverURL == nil && !metadata.coverCandidates.isEmpty
@@ -3543,6 +3546,7 @@ struct AddSeriesView: View {
                 try modelContext.saveAndNotifyCloudBackup()
                 BackgroundMetadataRefresh.shared.reschedule()
                 RecentSeriesWidgetSnapshot.refresh(context: modelContext)
+                schedulePostImportMetadataRefresh(sourceID: duplicateSourceID)
                 onSaved()
                 if compactAutoImport {
                     onCompactAutoImportProgress("资料已保存，正在整理书架…", 0.92)
@@ -3711,6 +3715,7 @@ struct AddSeriesView: View {
             try modelContext.saveAndNotifyCloudBackup()
             BackgroundMetadataRefresh.shared.reschedule()
             RecentSeriesWidgetSnapshot.refresh(context: modelContext)
+            schedulePostImportMetadataRefresh(sourceID: sourceID)
             onSaved()
             if compactAutoImport {
                 onCompactAutoImportProgress("资料已保存，正在整理书架…", 0.92)
@@ -3722,6 +3727,21 @@ struct AddSeriesView: View {
                 onCompactAutoImportFinished("自动添加失败：\(error.localizedDescription)")
             }
             errorMessage = error.localizedDescription
+        }
+    }
+
+    private func schedulePostImportMetadataRefresh(sourceID: String) {
+        guard compactAutoImport else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard let series = try? modelContext.fetch(
+                FetchDescriptor<SeriesRecord>(
+                    predicate: #Predicate<SeriesRecord> { $0.sourceSeriesID == sourceID }
+                )
+            ).first else { return }
+            _ = try? await MetadataRefreshService.refresh(series, in: modelContext)
+            BackgroundMetadataRefresh.shared.reschedule()
+            RecentSeriesWidgetSnapshot.refresh(context: modelContext)
         }
     }
 

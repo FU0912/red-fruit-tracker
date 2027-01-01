@@ -35,6 +35,11 @@ enum SeasonDiscoveryLimits {
     static let maximumSeasons = 100
 }
 
+enum PublicMetadataFetchMode: Sendable {
+    case full
+    case quickImport
+}
+
 struct CoverImageCandidate: Hashable, Sendable {
     let url: String
     let context: String
@@ -356,7 +361,8 @@ actor PublicMetadataService {
     func fetch(
         from url: URL,
         refresh: Bool = false,
-        knownSeasonLinks: [Int: String] = [:]
+        knownSeasonLinks: [Int: String] = [:],
+        mode: PublicMetadataFetchMode = .full
     ) async throws -> PublicSeriesMetadata {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             throw PublicMetadataError.unsupportedURL
@@ -378,7 +384,7 @@ actor PublicMetadataService {
                     reason: "分享页没有返回当前投稿的标题或作品标识，请稍后重试。"
                 )
             }
-            if let cover = metadata.coverURL {
+            if mode == .full, let cover = metadata.coverURL {
                 let key = CoverURLSelector.normalizedCacheKey(for: cover)
                 _ = await ImageProbeCache.probe(urlString: cover, cacheKey: key)
                 ImageProbeCache.saveSelectedCover(urlString: cover)
@@ -412,8 +418,15 @@ actor PublicMetadataService {
             coverCandidates.append(contentsOf: HTMLMetadata.coverCandidates(in: html, baseURL: url))
         }
         let rankedCoverCandidates = CoverURLSelector.ranked(coverCandidates, title: title)
-        let verifiedCoverCandidates = await PortraitCoverProbe.distinctPortraits(from: rankedCoverCandidates)
-        let coverURL = verifiedCoverCandidates.first?.candidate.url
+        let verifiedCoverCandidates: [VerifiedCoverCandidate]
+        let coverURL: String?
+        if mode == .quickImport {
+            verifiedCoverCandidates = []
+            coverURL = rankedCoverCandidates.first?.url
+        } else {
+            verifiedCoverCandidates = await PortraitCoverProbe.distinctPortraits(from: rankedCoverCandidates)
+            coverURL = verifiedCoverCandidates.first?.candidate.url
+        }
         if let coverURL {
             ImageProbeCache.saveSelectedCover(urlString: coverURL)
         }
@@ -426,7 +439,17 @@ actor PublicMetadataService {
         if let current = HTMLMetadata.officialSeasonPage(in: metadataHTML, baseURL: detailBaseURL),
            HTMLMetadata.officialSeriesID(in: detailBaseURL).map({ $0 == current.seriesID }) ?? true {
             let pageSeasons = HTMLMetadata.officialDetailSeasons(in: metadataHTML, baseURL: detailBaseURL)
-            if let currentGroupID = current.groupID {
+            if mode == .quickImport {
+                groupID = current.groupID
+                groupedTitle = HTMLMetadata.seasonSearchTitle(current.title) ?? title
+                seasons = pageSeasons.isEmpty ? [current.season] : pageSeasons
+                confirmedSeasonNumbersByID = Dictionary(seasons.compactMap { season in
+                    season.sourceURL.flatMap(URL.init(string:)).flatMap(HTMLMetadata.officialSeriesID(in:))
+                        .map { ($0, season.seasonNumber) }
+                }, uniquingKeysWith: { first, _ in first })
+                currentSeasonNumber = confirmedSeasonNumbersByID[current.seriesID] ?? current.explicitNumber
+                seasonIssues.append("同组季集正在后台核对，核对完成后会自动补充到这部作品。")
+            } else if let currentGroupID = current.groupID {
                 groupID = currentGroupID
                 let discovered = try await discoverSeasons(
                     current: current,
@@ -475,7 +498,9 @@ actor PublicMetadataService {
         let metadata = PublicSeriesMetadata(
             title: groupedTitle ?? title,
             coverURL: coverURL,
-            coverCandidates: verifiedCoverCandidates.prefix(8).map(\.candidate.url),
+            coverCandidates: mode == .quickImport
+                ? Array(rankedCoverCandidates.prefix(8).map(\.url))
+                : verifiedCoverCandidates.prefix(8).map(\.candidate.url),
             intro: HTMLMetadata.value(for: ["og:description", "description", "twitter:description"], in: metadataHTML)
                 ?? HTMLMetadata.currentSeriesDetailValue(for: ["series_intro", "intro", "description", "abstract", "desc"], in: metadataHTML)
                 ?? HTMLMetadata.value(for: ["og:description", "description", "twitter:description"], in: html)
