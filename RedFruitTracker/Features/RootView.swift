@@ -74,6 +74,7 @@ struct RootView: View {
     @State private var isShowingCharacterRanking = false
     @State private var isShowingAdd = false
     @State private var isShowingPerformanceDiagnostics = false
+    @State private var isShowingServerSync = false
     @State private var fileBackupFeedback: String?
     @State private var isCreatingBackup = false
     @State private var isExportingBackup = false
@@ -111,7 +112,8 @@ struct RootView: View {
                     onPasteShare: importPastedShare,
                     onExportBackup: exportBackup,
                     onImportBackup: { isImportingBackup = true },
-                    onOpenPerformanceDiagnostics: { isShowingPerformanceDiagnostics = true }
+                    onOpenPerformanceDiagnostics: { isShowingPerformanceDiagnostics = true },
+                    onOpenServerSync: { isShowingServerSync = true }
                 )
                 .tabItem {
                     Label("书架", systemImage: "books.vertical.fill")
@@ -193,6 +195,11 @@ struct RootView: View {
             PerformanceDiagnostics.shared.setPanelVisible(false)
         }) {
             PerformanceDiagnosticsView()
+        }
+        .sheet(isPresented: $isShowingServerSync) {
+            NavigationStack {
+                ServerSyncView()
+            }
         }
         .task {
             refreshPendingShare()
@@ -591,6 +598,7 @@ private struct LibraryView: View {
     let onExportBackup: () -> Void
     let onImportBackup: () -> Void
     let onOpenPerformanceDiagnostics: () -> Void
+    let onOpenServerSync: () -> Void
 
     @AppStorage("redFruitTracker.officialRatingTrendCleaned") private var didClearLegacyRatingTrend = false
     @State private var searchText = ""
@@ -656,7 +664,8 @@ private struct LibraryView: View {
                             onRefreshAll: { refresh.start(in: modelContext) },
                             onExportBackup: onExportBackup,
                             onImportBackup: onImportBackup,
-                            onOpenPerformanceDiagnostics: onOpenPerformanceDiagnostics
+                            onOpenPerformanceDiagnostics: onOpenPerformanceDiagnostics,
+                            onOpenServerSync: onOpenServerSync
                         )
                         LibraryEmptyState(
                             isSearching: isSearching,
@@ -676,7 +685,8 @@ private struct LibraryView: View {
                             onRefreshAll: { refresh.start(in: modelContext) },
                             onExportBackup: onExportBackup,
                             onImportBackup: onImportBackup,
-                            onOpenPerformanceDiagnostics: onOpenPerformanceDiagnostics
+                            onOpenPerformanceDiagnostics: onOpenPerformanceDiagnostics,
+                            onOpenServerSync: onOpenServerSync
                         )
                             .listRowInsets(EdgeInsets())
                             .listRowSeparator(.hidden)
@@ -919,6 +929,10 @@ private struct LibraryHeader: View {
                             Label("性能诊断", systemImage: "gauge")
                         }
                         .accessibilityIdentifier("performance-diagnostics-menu")
+                        Button(action: onOpenServerSync) {
+                            Label("服务器同步", systemImage: "cloud")
+                        }
+                        .accessibilityIdentifier("server-sync-menu")
                     }
                 } label: {
                     Image(systemName: "externaldrive")
