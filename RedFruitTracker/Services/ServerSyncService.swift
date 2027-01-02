@@ -3,7 +3,7 @@ import Security
 import SwiftData
 import SwiftUI
 
-private enum ServerSyncKeychain {
+enum ServerSyncKeychain {
     static let service = "com.f.redfruittracker.server-sync"
     static let account = "api-key"
 
@@ -82,6 +82,8 @@ struct ServerSyncUploadResponse: Decodable, Sendable {
 struct ServerSyncDownloadResponse: Decodable, Sendable {
     let snapshot: ServerSyncSnapshot?
     let updatedAt: String?
+    let revision: Int?
+    let unchanged: Bool?
 }
 
 struct ServerSeriesSyncRecord: Codable, Equatable, Sendable {
@@ -293,6 +295,28 @@ struct ServerSyncSnapshot: Codable, Equatable, Sendable {
     let importInboxItems: [ServerImportInboxSyncRecord]
     let updateNotifications: [ServerUpdateNotificationSyncRecord]
 
+    init(
+        schemaVersion: Int = LibraryBackupArchive.currentSchemaVersion,
+        exportedAt: Date = .now,
+        series: [ServerSeriesSyncRecord],
+        seasons: [ServerSeasonSyncRecord],
+        episodes: [ServerEpisodeSyncRecord],
+        personalRecords: [ServerPersonalSyncRecord],
+        officialSnapshots: [ServerOfficialSnapshotSyncRecord],
+        importInboxItems: [ServerImportInboxSyncRecord],
+        updateNotifications: [ServerUpdateNotificationSyncRecord]
+    ) {
+        self.schemaVersion = schemaVersion
+        self.exportedAt = exportedAt
+        self.series = series
+        self.seasons = seasons
+        self.episodes = episodes
+        self.personalRecords = personalRecords
+        self.officialSnapshots = officialSnapshots
+        self.importInboxItems = importInboxItems
+        self.updateNotifications = updateNotifications
+    }
+
     init(archive: LibraryBackupArchive) {
         schemaVersion = LibraryBackupArchive.currentSchemaVersion
         exportedAt = archive.exportedAt
@@ -341,8 +365,29 @@ struct ServerSyncClient: Sendable {
         return try await send(path: "api/v1/sync/snapshot", method: "PUT", body: body)
     }
 
-    func download() async throws -> ServerSyncDownloadResponse {
-        try await send(path: "api/v1/sync/snapshot", method: "GET", body: Optional<Data>.none)
+    func download(protocolVersion: Int = 1, sinceRevision: Int? = nil) async throws -> ServerSyncDownloadResponse {
+        var components = URLComponents(
+            url: baseURL.appendingPathComponent("api/v1/sync/snapshot"),
+            resolvingAgainstBaseURL: false
+        )
+        if protocolVersion > 1 || sinceRevision != nil {
+            var query = [URLQueryItem(name: "protocol", value: String(protocolVersion))]
+            if let sinceRevision {
+                query.append(URLQueryItem(name: "sinceRevision", value: String(sinceRevision)))
+            }
+            components?.queryItems = query
+        }
+        guard let url = components?.url else { throw ServerSyncError.invalidURL }
+        return try await send(url: url, method: "GET", body: Optional<Data>.none)
+    }
+
+    func patch(_ changes: ServerSyncSnapshot, baseRevision: Int) async throws -> ServerSyncUploadResponse {
+        struct Request: Encodable {
+            let baseRevision: Int
+            let changes: ServerSyncSnapshot
+        }
+        let body = try encoded(Request(baseRevision: baseRevision, changes: changes))
+        return try await send(path: "api/v1/sync/snapshot", method: "PATCH", body: body)
     }
 
     private func encoded<T: Encodable>(_ value: T) throws -> Data {
@@ -357,7 +402,14 @@ struct ServerSyncClient: Sendable {
         method: String,
         body: Data?
     ) async throws -> T {
-        let url = baseURL.appendingPathComponent(path)
+        try await send(url: baseURL.appendingPathComponent(path), method: method, body: body)
+    }
+
+    private func send<T: Decodable>(
+        url: URL,
+        method: String,
+        body: Data?
+    ) async throws -> T {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue(apiKey, forHTTPHeaderField: "X-API-Key")
@@ -386,7 +438,7 @@ struct ServerSyncClient: Sendable {
 
 @MainActor
 final class ServerSyncViewModel: ObservableObject {
-    static let defaultServerURL = "https://8-138-209-107.sslip.io"
+    static let defaultServerURL = "https://sync.manjilu.xyz"
     private static let serverURLKey = "redFruitTracker.serverSyncURL"
 
     @Published var serverURLText: String
@@ -396,8 +448,13 @@ final class ServerSyncViewModel: ObservableObject {
     @Published var lastServerUpdate: String?
 
     init() {
-        serverURLText = UserDefaults.standard.string(forKey: Self.serverURLKey)
-            ?? Self.defaultServerURL
+        let storedURL = UserDefaults.standard.string(forKey: Self.serverURLKey)
+        if storedURL?.contains("sslip.io") == true {
+            serverURLText = Self.defaultServerURL
+            UserDefaults.standard.set(Self.defaultServerURL, forKey: Self.serverURLKey)
+        } else {
+            serverURLText = storedURL ?? Self.defaultServerURL
+        }
         apiKeyText = ServerSyncKeychain.read() ?? ""
     }
 

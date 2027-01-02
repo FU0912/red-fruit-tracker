@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -16,6 +17,16 @@ APP_NAME = "漫剧记录服务器"
 DATA_DIR = Path(os.environ.get("RFT_DATA_DIR", "/var/lib/redfruittracker"))
 DATABASE_PATH = DATA_DIR / "redfruittracker.sqlite3"
 SERVER_TOKEN = os.environ.get("RFT_SERVER_TOKEN", "")
+SNAPSHOT_ID = "library-snapshot"
+SYNC_RECORD_KEYS = {
+    "series": ("sourceSeriesID",),
+    "seasons": ("sourceSeasonKey",),
+    "episodes": ("sourceVid",),
+    "personalRecords": ("sourceSeriesID",),
+    "officialSnapshots": ("sourceSeriesID", "capturedAt"),
+    "importInboxItems": ("originalURL",),
+    "updateNotifications": ("id",),
+}
 
 app = FastAPI(title=APP_NAME, version="0.1.0")
 
@@ -63,7 +74,10 @@ def initialize_database() -> None:
 
 
 def require_token(api_key: str | None) -> None:
-    if SERVER_TOKEN and api_key != SERVER_TOKEN:
+    if not SERVER_TOKEN or not secrets.compare_digest(
+        api_key.encode("utf-8") if api_key is not None else b"",
+        SERVER_TOKEN.encode("utf-8"),
+    ):
         raise HTTPException(status_code=401, detail="invalid api key")
 
 
@@ -93,6 +107,11 @@ class SyncSnapshotRequest(BaseModel):
     update_notifications: list[dict[str, Any]] = Field(default_factory=list, alias="updateNotifications")
 
     model_config = {"populate_by_name": True}
+
+
+class SyncChangesRequest(BaseModel):
+    base_revision: int = Field(alias="baseRevision", ge=0)
+    changes: SyncSnapshotRequest
 
 
 @app.on_event("startup")
@@ -159,6 +178,8 @@ def upsert_record(
 ) -> dict[str, Any]:
     require_token(x_api_key)
     record_id = request.id or str(uuid.uuid4())
+    if record_id == SNAPSHOT_ID:
+        raise HTTPException(status_code=400, detail="reserved record id")
     now = utc_now()
 
     with connect() as connection:
@@ -209,6 +230,8 @@ def delete_record(
     x_api_key: str | None = Header(default=None),
 ) -> dict[str, Any]:
     require_token(x_api_key)
+    if record_id == SNAPSHOT_ID:
+        raise HTTPException(status_code=400, detail="reserved record id")
     now = utc_now()
     with connect() as connection:
         existing = connection.execute(
@@ -281,16 +304,21 @@ def get_analysis_job(
 @app.get("/api/v1/sync/snapshot")
 def get_sync_snapshot(
     x_api_key: str | None = Header(default=None),
+    protocol: int = Query(default=1, ge=1, le=2),
+    since_revision: int | None = Query(default=None, alias="sinceRevision", ge=0),
 ) -> dict[str, Any]:
     require_token(x_api_key)
     with connect() as connection:
-        row = connection.execute(
-            "SELECT payload, updated_at FROM records WHERE id = ? AND record_type = ?",
-            ("library-snapshot", "librarySnapshot"),
-        ).fetchone()
-    if row is None:
-        return {"snapshot": None, "updatedAt": None}
-    return {"snapshot": json.loads(row["payload"]), "updatedAt": row["updated_at"]}
+        row = library_snapshot_row(connection)
+    revision = row["revision"] if row else 0
+    unchanged = protocol == 2 and since_revision == revision
+    payload = json.loads(row["payload"]) if row and not unchanged else None
+    if payload is not None:
+        payload.pop("_syncProtocol", None)
+    result = {"snapshot": payload, "updatedAt": row["updated_at"] if row else None}
+    if protocol == 2:
+        result.update(protocol=2, revision=revision, unchanged=unchanged)
+    return result
 
 
 @app.put("/api/v1/sync/snapshot")
@@ -304,12 +332,85 @@ def put_sync_snapshot(
 
     now = utc_now()
     payload = request.model_dump(by_alias=True, exclude_none=True)
+    payload["_syncProtocol"] = 2
     with connect() as connection:
-        existing = connection.execute(
-            "SELECT revision FROM records WHERE id = ?", ("library-snapshot",)
-        ).fetchone()
+        connection.execute("BEGIN IMMEDIATE")
+        existing = library_snapshot_row(connection)
         next_revision = (existing["revision"] if existing else 0) + 1
-        connection.execute(
+        write_library_snapshot(connection, payload, next_revision, now)
+    return {"revision": next_revision, "updatedAt": now}
+
+
+@app.patch("/api/v1/sync/snapshot")
+def patch_sync_snapshot(
+    request: SyncChangesRequest,
+    x_api_key: str | None = Header(default=None),
+) -> dict[str, Any]:
+    require_token(x_api_key)
+    if request.changes.schema_version != 1:
+        raise HTTPException(status_code=400, detail="unsupported snapshot schema")
+    changes = request.changes.model_dump(by_alias=True, exclude_none=True)
+    with connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        existing = library_snapshot_row(connection)
+        revision = existing["revision"] if existing else 0
+        if request.base_revision != revision:
+            raise HTTPException(status_code=409, detail="snapshot revision changed")
+        payload = json.loads(existing["payload"]) if existing else {
+            "schemaVersion": 1,
+        }
+        changed = False
+        for collection, keys in SYNC_RECORD_KEYS.items():
+            if not changes[collection]:
+                continue
+            records = payload.setdefault(collection, [])
+            index: dict[tuple[str, ...], list[int]] = {}
+            for position, record in enumerate(records):
+                index.setdefault(sync_record_key(record, keys), []).append(position)
+            seen = set()
+            for record in changes[collection]:
+                key = sync_record_key(record, keys)
+                if key in seen:
+                    raise HTTPException(status_code=422, detail="duplicate change")
+                seen.add(key)
+                positions = index.get(key, [])
+                if not positions:
+                    records.append(record)
+                    changed = True
+                elif any(records[position] != record for position in positions):
+                    if any(records[position] != records[positions[0]] for position in positions):
+                        raise HTTPException(status_code=409, detail="ambiguous existing record")
+                    for position in positions:
+                        records[position] = record
+                    changed = True
+        if not changed:
+            return {"revision": revision, "updatedAt": existing["updated_at"] if existing else None}
+        now = utc_now()
+        payload.update(exportedAt=changes["exportedAt"], _syncProtocol=2)
+        for collection in SYNC_RECORD_KEYS:
+            payload.setdefault(collection, [])
+        write_library_snapshot(connection, payload, revision + 1, now)
+    return {"revision": revision + 1, "updatedAt": now}
+
+
+def sync_record_key(record: dict[str, Any], keys: tuple[str, ...]) -> tuple[str, ...]:
+    values = tuple(record.get(key) for key in keys)
+    if any(not isinstance(value, str) or not value for value in values):
+        raise HTTPException(status_code=422, detail="missing record identifier")
+    return values
+
+
+def library_snapshot_row(connection: sqlite3.Connection) -> sqlite3.Row | None:
+    return connection.execute(
+        "SELECT payload, revision, updated_at FROM records WHERE id = ? AND record_type = ?",
+        (SNAPSHOT_ID, "librarySnapshot"),
+    ).fetchone()
+
+
+def write_library_snapshot(
+    connection: sqlite3.Connection, payload: dict[str, Any], revision: int, now: str
+) -> None:
+    connection.execute(
             """
             INSERT INTO records (id, record_type, payload, revision, updated_at, deleted)
             VALUES (?, ?, ?, ?, ?, 0)
@@ -319,12 +420,11 @@ def put_sync_snapshot(
                 updated_at = excluded.updated_at,
                 deleted = 0
             """,
-            (
-                "library-snapshot",
-                "librarySnapshot",
-                json.dumps(payload, ensure_ascii=False),
-                next_revision,
-                now,
-            ),
-        )
-    return {"revision": next_revision, "updatedAt": now}
+        (
+            SNAPSHOT_ID,
+            "librarySnapshot",
+            json.dumps(payload, ensure_ascii=False),
+            revision,
+            now,
+        ),
+    )

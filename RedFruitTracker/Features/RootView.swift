@@ -92,6 +92,7 @@ struct RootView: View {
     @State private var pendingShareURL: URL?
     @State private var presentedShareURL: URL?
     @State private var pendingShareRetryToken = 0
+    private let automaticServerSync = AutomaticServerSyncCoordinator.shared
 
     var body: some View {
         NavigationStack {
@@ -212,6 +213,7 @@ struct RootView: View {
             await reuseBackupAuthorization()
             await AutomaticFileBackupService.runIfDue(context: modelContext)
             presentAutomaticBackupFailureIfNeeded()
+            automaticServerSync.schedule(context: modelContext, delayNanoseconds: 250_000_000)
         }
         .onChange(of: scenePhase) { _, newPhase in
             PerformanceDiagnostics.shared.setForeground(newPhase == .active)
@@ -229,7 +231,11 @@ struct RootView: View {
                     await AutomaticFileBackupService.runIfDue(context: modelContext)
                     presentAutomaticBackupFailureIfNeeded()
                 }
+                automaticServerSync.schedule(context: modelContext, delayNanoseconds: 250_000_000)
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .redFruitLibraryDidSave)) { _ in
+            automaticServerSync.schedule(context: modelContext)
         }
         .onOpenURL { callbackURL in
             if let sharedURL = ShareRoute.sharedURL(from: callbackURL) {
