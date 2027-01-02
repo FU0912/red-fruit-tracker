@@ -56,9 +56,13 @@ final class AutomaticServerSyncCoordinator {
             let latestResponse = try await client.download(protocolVersion: 2)
             guard let latest = latestResponse.snapshot else { return }
             if conflicts.isEmpty {
-                isApplyingRemoteChanges = true
-                defer { isApplyingRemoteChanges = false }
-                try latest.apply(to: context)
+                let applyBase = baseline?.snapshot ?? local
+                let remoteChangesToApply = snapshotDelta(from: applyBase, to: latest)
+                if hasChanges(remoteChangesToApply) {
+                    isApplyingRemoteChanges = true
+                    defer { isApplyingRemoteChanges = false }
+                    try remoteChangesToApply.apply(to: context)
+                }
             }
             writeBaseline(ServerSyncBaseline(
                 revision: latestResponse.revision ?? remoteRevision,
@@ -114,7 +118,9 @@ private func snapshotDelta(from old: ServerSyncSnapshot, to new: ServerSyncSnaps
 private func recordDelta<T: Equatable, K: Hashable>(
     _ old: [T], _ new: [T], key: (T) -> K
 ) -> [T] {
-    let oldByKey = Dictionary(uniqueKeysWithValues: old.map { (key($0), $0) })
+    let oldByKey = old.reduce(into: [K: T]()) { result, item in
+        result[key(item)] = item
+    }
     return new.filter { oldByKey[key($0)] != $0 }
 }
 
@@ -125,7 +131,9 @@ private func conflictingKeys(
     guard let remoteChanges else { return [] }
     var conflicts = Set<String>()
     func compare<T: Equatable, K: Hashable>(_ local: [T], _ remote: [T], key: (T) -> K) {
-        let remoteByKey = Dictionary(uniqueKeysWithValues: remote.map { (key($0), $0) })
+        let remoteByKey = remote.reduce(into: [K: T]()) { result, item in
+            result[key(item)] = item
+        }
         for item in local {
             if let other = remoteByKey[key(item)], other != item {
                 conflicts.insert(String(describing: key(item)))
