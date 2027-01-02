@@ -4,13 +4,13 @@ import WebKit
 @MainActor
 final class OfficialSeasonSearchPage: NSObject, WKNavigationDelegate {
     private let webView: WKWebView
-    private var loaded = false
     private var navigationError: Error?
 
     private override init() {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
-        webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: configuration)
+        configuration.defaultWebpagePreferences.preferredContentMode = .desktop
+        webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 1024, height: 768), configuration: configuration)
         super.init()
         webView.navigationDelegate = self
     }
@@ -21,29 +21,40 @@ final class OfficialSeasonSearchPage: NSObject, WKNavigationDelegate {
     }
 
     private func renderedResults(_ url: URL) async throws -> String {
-        webView.load(URLRequest(url: url, timeoutInterval: 12))
+        webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15))
         defer { webView.stopLoading() }
-        for _ in 0..<24 {
+        for _ in 0..<120 {
             try Task.checkCancellation()
             if let navigationError { throw navigationError }
-            if loaded, let result = try await webView.evaluateJavaScript(Self.readResults) as? String {
+            if webView.url?.path == url.path,
+               webView.url?.query == url.query,
+               let result = try? await webView.evaluateJavaScript(Self.readResults) as? String {
                 return result
             }
-            try await Task.sleep(for: .milliseconds(500))
+            try await Task.sleep(for: .milliseconds(250))
         }
         throw PublicMetadataError.invalidResponse
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        loaded = true
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse
+    ) async -> WKNavigationResponsePolicy {
+        if navigationResponse.isForMainFrame,
+           let response = navigationResponse.response as? HTTPURLResponse,
+           !(200..<300).contains(response.statusCode) {
+            navigationError = PublicMetadataError.httpStatus(response.statusCode)
+            return .cancel
+        }
+        return .allow
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        navigationError = error
+        if navigationError == nil { navigationError = error }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        navigationError = error
+        if navigationError == nil { navigationError = error }
     }
 
     // Read the result links and pagination rendered on the public search page.
@@ -53,10 +64,14 @@ final class OfficialSeasonSearchPage: NSObject, WKNavigationDelegate {
         if (!['hongguoduanju.com', 'www.hongguoduanju.com'].includes(current.hostname) ||
             !current.pathname.startsWith('/search/')) return null;
         const entries = new Map();
-        for (const link of document.querySelectorAll('a[href^="/detail?"]')) {
-            const id = new URL(link.href).searchParams.get('series_id');
-            const title = link.textContent.trim() || link.querySelector('img')?.alt?.trim();
-            if (id && title) entries.set(id, title);
+        for (const link of document.querySelectorAll('a[href*="/detail?"]')) {
+            const detail = new URL(link.href);
+            if (detail.origin !== current.origin || detail.pathname !== '/detail') continue;
+            const id = detail.searchParams.get('series_id');
+            const title = link.textContent.trim() || link.querySelector('img')?.alt?.trim()
+                || link.getAttribute('aria-label')?.trim();
+            if (!id || !title) continue;
+            if (!entries.has(id) || link.textContent.trim()) entries.set(id, title);
         }
         if (!entries.size && !/未找到|没有找到|暂无搜索结果|没有搜索到|未搜索到/.test(document.body.innerText)) return null;
         const pageNum = Number(current.searchParams.get('page')) || 1;

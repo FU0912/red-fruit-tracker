@@ -1,0 +1,20 @@
+[Unit]
+Description=RedFruitTracker official catalogue refresh
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=redfruit
+Group=redfruit
+WorkingDirectory=/opt/redfruittracker/server
+Environment=RFT_DATA_DIR=/var/lib/redfruittracker
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -m app.official_refresh
+TimeoutStartSec=3h
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/redfruittracker

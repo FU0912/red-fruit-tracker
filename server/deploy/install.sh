@@ -14,6 +14,7 @@ sudo python3 -m venv "$VENV_DIR"
 sudo "$VENV_DIR/bin/pip" install --no-cache-dir -r "$APP_DIR/requirements.txt"
 sudo chown -R redfruit:redfruit /opt/redfruittracker "$DATA_DIR"
 sudo install -m 0644 deploy/redfruittracker.service /etc/systemd/system/redfruittracker.service
+sudo install -m 0644 deploy/rft-sync.service deploy/rft-sync.timer /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now redfruittracker.service
+sudo systemctl enable --now redfruittracker.service rft-sync.timer
 sudo systemctl --no-pager --full status redfruittracker.service

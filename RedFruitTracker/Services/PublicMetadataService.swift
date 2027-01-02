@@ -582,10 +582,11 @@ actor PublicMetadataService {
         if let baseTitle {
             var usePublicSearchPage = false
             do {
-                let firstPage: (matches: [String: Int], hasMore: Bool, totalPages: Int)
+                var firstPage: (matches: [String: Int], hasMore: Bool, totalPages: Int)
                 do {
                     firstPage = try await searchSeasons(query: baseTitle, baseTitle: baseTitle, page: 1, refresh: refresh)
-                } catch PublicMetadataError.httpStatus(444) {
+                } catch {
+                    try Task.checkCancellation()
                     usePublicSearchPage = true
                     firstPage = try await searchSeasons(
                         query: baseTitle, baseTitle: baseTitle, page: 1, refresh: refresh, usePublicPage: true
@@ -594,44 +595,46 @@ actor PublicMetadataService {
                 for (id, number) in firstPage.matches where id != current.seriesID {
                     candidates[id] = number
                 }
-                let pageLimit = min(max(firstPage.totalPages, 1), SeasonDiscoveryLimits.maximumSeasons)
-                if firstPage.totalPages > pageLimit || (pageLimit == 1 && firstPage.hasMore) {
-                    issues.append("官网搜索结果超出本次可核对范围，季数清单可能不完整。")
-                }
-                if pageLimit > 1 {
-                    let usesPublicPage = usePublicSearchPage
-                    for start in stride(from: 2, through: pageLimit, by: 4) {
+                var page = 1
+                var lastPage = max(firstPage.totalPages, firstPage.hasMore ? 2 : 1)
+                var failedPages = 0
+                let pageLimit = SeasonDiscoveryLimits.maximumSeasons
+                while page < min(lastPage, pageLimit) {
+                    try Task.checkCancellation()
+                    page += 1
+                    do {
+                        let result: (matches: [String: Int], hasMore: Bool, totalPages: Int)
+                        if usePublicSearchPage {
+                            result = try await searchSeasons(
+                                query: baseTitle, baseTitle: baseTitle, page: page, refresh: refresh, usePublicPage: true
+                            )
+                        } else {
+                            do {
+                                result = try await searchSeasons(
+                                    query: baseTitle, baseTitle: baseTitle, page: page, refresh: refresh
+                                )
+                            } catch {
+                                try Task.checkCancellation()
+                                usePublicSearchPage = true
+                                result = try await searchSeasons(
+                                    query: baseTitle, baseTitle: baseTitle, page: page, refresh: refresh, usePublicPage: true
+                                )
+                            }
+                        }
+                        failedPages = 0
+                        for (id, number) in result.matches where id != current.seriesID {
+                            candidates[id] = number
+                        }
+                        lastPage = max(lastPage, result.totalPages, result.hasMore ? page + 1 : page)
+                    } catch {
                         try Task.checkCancellation()
-                        let pageRange = start...min(start + 3, pageLimit)
-                        let pages = await withTaskGroup(of: (Int, [String: Int]?, String?).self) { group in
-                            for page in pageRange {
-                                group.addTask {
-                                    do {
-                                        let result = try await self.searchSeasons(
-                                            query: baseTitle, baseTitle: baseTitle, page: page,
-                                            refresh: refresh, usePublicPage: usesPublicPage
-                                        )
-                                        return (page, result.matches, nil)
-                                    } catch {
-                                        return (page, nil, MetadataRefreshError(
-                                            step: "查找同剧各季（第 \(page) 页）", error: error
-                                        ).localizedDescription)
-                                    }
-                                }
-                            }
-                            var collected: [(Int, [String: Int]?, String?)] = []
-                            for await result in group { collected.append(result) }
-                            return collected
-                        }
-                        for (_, matches, issue) in pages.sorted(by: { $0.0 < $1.0 }) {
-                            if let matches {
-                                for (id, number) in matches where id != current.seriesID {
-                                    candidates[id] = number
-                                }
-                            }
-                            if let issue { issues.append(issue) }
-                        }
+                        issues.append(MetadataRefreshError(step: "查找同剧各季（第 \(page) 页）", error: error).localizedDescription)
+                        failedPages += 1
+                        if failedPages == 2 { break }
                     }
+                }
+                if lastPage > pageLimit || page < lastPage {
+                    issues.append("官网搜索页未全部读取，季数清单可能不完整。")
                 }
             } catch {
                 try Task.checkCancellation()
@@ -2442,7 +2445,7 @@ enum HTMLMetadata {
         let payloads = [streamed, inline?["recommendations"] as? [String: Any], inline].compactMap { $0 }
         var candidates: [String: Int] = [:]
         for payload in payloads {
-            for key in ["relatedDramas", "videoList", "video_list"] {
+            for key in ["relatedDramas", "relatedItems", "videoList", "video_list"] {
                 for item in payload[key] as? [[String: Any]] ?? [] {
                     guard let id = firstScalarText(for: ["series_id"], in: item), isOfficialSeriesID(id) else { continue }
                     let title = firstScalarText(for: ["series_name", "series_title", "title"], in: item)
