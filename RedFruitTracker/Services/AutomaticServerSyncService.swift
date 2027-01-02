@@ -35,6 +35,7 @@ final class AutomaticServerSyncCoordinator {
                 sinceRevision: baseline?.revision
             )
             let remote = remoteResponse.snapshot
+                ?? (remoteResponse.unchanged == true ? baseline?.snapshot : nil)
             let remoteRevision = remoteResponse.revision ?? baseline?.revision ?? 0
 
             guard let remote else {
