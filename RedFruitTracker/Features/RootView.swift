@@ -871,7 +871,7 @@ private struct LibraryView: View {
     private func deleteEverywhere(_ series: SeriesRecord) {
         Task { @MainActor in
             do {
-                try await automaticServerSync.trashSeries(series.sourceSeriesID)
+                try await AutomaticServerSyncCoordinator.shared.trashSeries(series.sourceSeriesID)
                 delete(series)
             } catch {
                 deletionErrorMessage = error.localizedDescription
