@@ -784,9 +784,15 @@ private struct LibraryView: View {
                 get: { seriesToDelete != nil },
                 set: { if !$0 { seriesToDelete = nil } }
             )) {
-                Button("删除", role: .destructive) {
+                Button("仅删除本机", role: .destructive) {
                     if let seriesToDelete {
                         delete(seriesToDelete)
+                    }
+                    seriesToDelete = nil
+                }
+                Button("删除服务器和所有设备", role: .destructive) {
+                    if let seriesToDelete {
+                        deleteEverywhere(seriesToDelete)
                     }
                     seriesToDelete = nil
                 }
@@ -794,7 +800,7 @@ private struct LibraryView: View {
                     seriesToDelete = nil
                 }
             } message: {
-            Text("会同时删除这部作品的季、集、个人记录、公开资料快照、导入队列和预约提醒。")
+            Text("仅删除本机会保留服务器记录。删除服务器和所有设备会先放入服务器回收站，90 天内可以恢复。")
             }
             .alert("删除失败", isPresented: Binding(
                 get: { deletionErrorMessage != nil },
@@ -859,6 +865,17 @@ private struct LibraryView: View {
             RecentSeriesWidgetSnapshot.refresh(series: self.series.filter { $0.sourceSeriesID != sourceID })
         } catch {
             deletionErrorMessage = error.localizedDescription
+        }
+    }
+
+    private func deleteEverywhere(_ series: SeriesRecord) {
+        Task { @MainActor in
+            do {
+                try await automaticServerSync.trashSeries(series.sourceSeriesID)
+                delete(series)
+            } catch {
+                deletionErrorMessage = error.localizedDescription
+            }
         }
     }
 

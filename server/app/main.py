@@ -5,7 +5,7 @@ import os
 import secrets
 import sqlite3
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -69,7 +69,23 @@ def initialize_database() -> None:
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS sync_trash (
+                id TEXT PRIMARY KEY,
+                source_series_id TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                deleted_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                restored_at TEXT
+            );
+
+            CREATE INDEX IF NOT EXISTS sync_trash_active_index
+                ON sync_trash(restored_at, expires_at);
             """
+        )
+        connection.execute(
+            "DELETE FROM sync_trash WHERE restored_at IS NULL AND expires_at <= ?",
+            (utc_now(),),
         )
 
 
@@ -112,6 +128,22 @@ class SyncSnapshotRequest(BaseModel):
 class SyncChangesRequest(BaseModel):
     base_revision: int = Field(alias="baseRevision", ge=0)
     changes: SyncSnapshotRequest
+
+
+class TrashSeriesRequest(BaseModel):
+    base_revision: int = Field(alias="baseRevision", ge=0)
+    source_series_id: str = Field(alias="sourceSeriesID", min_length=1, max_length=500)
+
+    model_config = {"populate_by_name": True}
+
+
+class SyncMutationRequest(BaseModel):
+    action: str = Field(min_length=1, max_length=40)
+    base_revision: int | None = Field(default=None, alias="baseRevision", ge=0)
+    source_series_id: str | None = Field(default=None, alias="sourceSeriesID", max_length=500)
+    trash_id: str | None = Field(default=None, alias="trashID", max_length=80)
+
+    model_config = {"populate_by_name": True}
 
 
 @app.on_event("startup")
@@ -306,8 +338,11 @@ def get_sync_snapshot(
     x_api_key: str | None = Header(default=None),
     protocol: int = Query(default=1, ge=1, le=2),
     since_revision: int | None = Query(default=None, alias="sinceRevision", ge=0),
+    trash: bool = Query(default=False),
 ) -> dict[str, Any]:
     require_token(x_api_key)
+    if trash:
+        return list_sync_trash(x_api_key)
     with connect() as connection:
         row = library_snapshot_row(connection)
     revision = row["revision"] if row else 0
@@ -319,6 +354,29 @@ def get_sync_snapshot(
     if protocol == 2:
         result.update(protocol=2, revision=revision, unchanged=unchanged)
     return result
+
+
+@app.post("/api/v1/sync/snapshot")
+def mutate_sync_snapshot(
+    request: SyncMutationRequest,
+    x_api_key: str | None = Header(default=None),
+) -> dict[str, Any]:
+    require_token(x_api_key)
+    if request.action == "trashSeries":
+        if request.base_revision is None or not request.source_series_id:
+            raise HTTPException(status_code=422, detail="trashSeries requires baseRevision and sourceSeriesID")
+        return trash_sync_series(
+            TrashSeriesRequest(
+                baseRevision=request.base_revision,
+                sourceSeriesID=request.source_series_id,
+            ),
+            x_api_key,
+        )
+    if request.action == "restoreTrash":
+        if not request.trash_id:
+            raise HTTPException(status_code=422, detail="restoreTrash requires trashID")
+        return restore_sync_trash(request.trash_id, x_api_key)
+    raise HTTPException(status_code=400, detail="unsupported sync mutation")
 
 
 @app.put("/api/v1/sync/snapshot")
@@ -393,11 +451,164 @@ def patch_sync_snapshot(
     return {"revision": revision + 1, "updatedAt": now}
 
 
+@app.post("/api/v1/sync/trash/series")
+def trash_sync_series(
+    request: TrashSeriesRequest,
+    x_api_key: str | None = Header(default=None),
+) -> dict[str, Any]:
+    require_token(x_api_key)
+    with connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        existing = library_snapshot_row(connection)
+        revision = existing["revision"] if existing else 0
+        if request.base_revision != revision:
+            raise HTTPException(status_code=409, detail="snapshot revision changed")
+        if existing is None:
+            raise HTTPException(status_code=404, detail="library snapshot not found")
+
+        payload = json.loads(existing["payload"])
+        removed = snapshot_series_payload(payload, request.source_series_id)
+        if not removed["series"]:
+            raise HTTPException(status_code=404, detail="series not found")
+
+        now = utc_now()
+        expires_at = (datetime.now(timezone.utc) + timedelta(days=90)).isoformat()
+        trash_id = str(uuid.uuid4())
+        connection.execute(
+            """
+            INSERT INTO sync_trash
+                (id, source_series_id, payload, deleted_at, expires_at, restored_at)
+            VALUES (?, ?, ?, ?, ?, NULL)
+            """,
+            (
+                trash_id,
+                request.source_series_id,
+                json.dumps(removed, ensure_ascii=False),
+                now,
+                expires_at,
+            ),
+        )
+        for collection in SYNC_RECORD_KEYS:
+            payload[collection] = [
+                value
+                for value in payload.get(collection, [])
+                if value not in removed[collection]
+            ]
+        payload["exportedAt"] = now
+        payload["_syncProtocol"] = 2
+        write_library_snapshot(connection, payload, revision + 1, now)
+    return {
+        "trashID": trash_id,
+        "revision": revision + 1,
+        "updatedAt": now,
+        "expiresAt": expires_at,
+    }
+
+
+@app.get("/api/v1/sync/trash")
+def list_sync_trash(
+    x_api_key: str | None = Header(default=None),
+) -> dict[str, Any]:
+    require_token(x_api_key)
+    now = utc_now()
+    with connect() as connection:
+        rows = connection.execute(
+            """
+            SELECT id, source_series_id, deleted_at, expires_at
+            FROM sync_trash
+            WHERE restored_at IS NULL AND expires_at > ?
+            ORDER BY deleted_at DESC
+            """,
+            (now,),
+        ).fetchall()
+    return {
+        "items": [
+            {
+                "id": row["id"],
+                "sourceSeriesID": row["source_series_id"],
+                "deletedAt": row["deleted_at"],
+                "expiresAt": row["expires_at"],
+            }
+            for row in rows
+        ]
+    }
+
+
+@app.post("/api/v1/sync/trash/{trash_id}/restore")
+def restore_sync_trash(
+    trash_id: str,
+    x_api_key: str | None = Header(default=None),
+) -> dict[str, Any]:
+    require_token(x_api_key)
+    now = utc_now()
+    with connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        trash = connection.execute(
+            """
+            SELECT payload, expires_at
+            FROM sync_trash
+            WHERE id = ? AND restored_at IS NULL
+            """,
+            (trash_id,),
+        ).fetchone()
+        if trash is None:
+            raise HTTPException(status_code=404, detail="trash item not found")
+        if trash["expires_at"] <= now:
+            raise HTTPException(status_code=410, detail="trash item expired")
+        existing = library_snapshot_row(connection)
+        revision = existing["revision"] if existing else 0
+        payload = json.loads(existing["payload"]) if existing else {
+            "schemaVersion": 1,
+            "exportedAt": now,
+        }
+        restored = json.loads(trash["payload"])
+        for collection, keys in SYNC_RECORD_KEYS.items():
+            merge_snapshot_records(payload.setdefault(collection, []), restored.get(collection, []), keys)
+        payload["exportedAt"] = now
+        payload["_syncProtocol"] = 2
+        write_library_snapshot(connection, payload, revision + 1, now)
+        connection.execute(
+            "UPDATE sync_trash SET restored_at = ? WHERE id = ?",
+            (now, trash_id),
+        )
+    return {"revision": revision + 1, "updatedAt": now}
+
+
 def sync_record_key(record: dict[str, Any], keys: tuple[str, ...]) -> tuple[str, ...]:
     values = tuple(record.get(key) for key in keys)
     if any(not isinstance(value, str) or not value for value in values):
         raise HTTPException(status_code=422, detail="missing record identifier")
     return values
+
+
+def snapshot_series_payload(payload: dict[str, Any], source_series_id: str) -> dict[str, list[dict[str, Any]]]:
+    removed: dict[str, list[dict[str, Any]]] = {
+        collection: [] for collection in SYNC_RECORD_KEYS
+    }
+    for collection in SYNC_RECORD_KEYS:
+        for value in payload.get(collection, []):
+            if value.get("sourceSeriesID") == source_series_id:
+                removed[collection].append(value)
+    return removed
+
+
+def merge_snapshot_records(
+    target: list[dict[str, Any]],
+    restored: list[dict[str, Any]],
+    keys: tuple[str, ...],
+) -> None:
+    indexes: dict[tuple[str, ...], list[int]] = {}
+    for index, value in enumerate(target):
+        indexes.setdefault(sync_record_key(value, keys), []).append(index)
+    for value in restored:
+        key = sync_record_key(value, keys)
+        positions = indexes.get(key, [])
+        if not positions:
+            target.append(value)
+            indexes[key] = [len(target) - 1]
+        else:
+            for index in positions:
+                target[index] = value
 
 
 def library_snapshot_row(connection: sqlite3.Connection) -> sqlite3.Row | None:

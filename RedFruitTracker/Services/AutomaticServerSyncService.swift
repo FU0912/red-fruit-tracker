@@ -13,9 +13,10 @@ final class AutomaticServerSyncCoordinator {
     private static let baselineKey = "redFruitTracker.serverSyncBaseline.v1"
     private var scheduledTask: Task<Void, Never>?
     private var isApplyingRemoteChanges = false
+    private var isMutationInProgress = false
 
     func schedule(context: ModelContext, delayNanoseconds: UInt64 = 1_000_000_000) {
-        guard !isApplyingRemoteChanges else { return }
+        guard !isApplyingRemoteChanges, !isMutationInProgress else { return }
         scheduledTask?.cancel()
         scheduledTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: delayNanoseconds)
@@ -73,6 +74,27 @@ final class AutomaticServerSyncCoordinator {
         } catch {
             // Automatic sync is best effort. The manual sync screen remains available.
         }
+    }
+
+    func trashSeries(_ sourceSeriesID: String) async throws {
+        guard let client = configuredClient() else { throw ServerSyncError.missingAPIKey }
+        scheduledTask?.cancel()
+        isMutationInProgress = true
+        defer { isMutationInProgress = false }
+        let response = try await client.download(protocolVersion: 2)
+        let revision = response.revision ?? 0
+        _ = try await client.trashSeries(sourceSeriesID, baseRevision: revision)
+        UserDefaults.standard.removeObject(forKey: Self.baselineKey)
+    }
+
+    func restoreTrash(_ trashID: String, context: ModelContext) async throws {
+        guard let client = configuredClient() else { throw ServerSyncError.missingAPIKey }
+        scheduledTask?.cancel()
+        isMutationInProgress = true
+        defer { isMutationInProgress = false }
+        _ = try await client.restoreTrash(trashID)
+        UserDefaults.standard.removeObject(forKey: Self.baselineKey)
+        await reconcile(context: context)
     }
 
     private func configuredClient() -> ServerSyncClient? {

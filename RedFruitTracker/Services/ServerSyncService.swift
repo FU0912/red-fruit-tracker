@@ -86,6 +86,24 @@ struct ServerSyncDownloadResponse: Decodable, Sendable {
     let unchanged: Bool?
 }
 
+struct ServerSyncTrashItem: Decodable, Identifiable, Sendable {
+    let id: String
+    let sourceSeriesID: String
+    let deletedAt: String
+    let expiresAt: String
+}
+
+struct ServerSyncTrashListResponse: Decodable, Sendable {
+    let items: [ServerSyncTrashItem]
+}
+
+struct ServerSyncTrashResponse: Decodable, Sendable {
+    let trashID: String
+    let revision: Int
+    let updatedAt: String
+    let expiresAt: String
+}
+
 struct ServerSeriesSyncRecord: Codable, Equatable, Sendable {
     let sourceSeriesID: String
     let title: String
@@ -390,6 +408,35 @@ struct ServerSyncClient: Sendable {
         return try await send(path: "api/v1/sync/snapshot", method: "PATCH", body: body)
     }
 
+    func trashSeries(_ sourceSeriesID: String, baseRevision: Int) async throws -> ServerSyncTrashResponse {
+        struct Request: Encodable {
+            let action: String
+            let baseRevision: Int
+            let sourceSeriesID: String
+        }
+        let body = try encoded(Request(action: "trashSeries", baseRevision: baseRevision, sourceSeriesID: sourceSeriesID))
+        return try await send(path: "api/v1/sync/snapshot", method: "POST", body: body)
+    }
+
+    func listTrash() async throws -> ServerSyncTrashListResponse {
+        var components = URLComponents(
+            url: baseURL.appendingPathComponent("api/v1/sync/snapshot"),
+            resolvingAgainstBaseURL: false
+        )
+        components?.queryItems = [URLQueryItem(name: "trash", value: "1")]
+        guard let url = components?.url else { throw ServerSyncError.invalidURL }
+        return try await send(url: url, method: "GET", body: Optional<Data>.none)
+    }
+
+    func restoreTrash(_ trashID: String) async throws -> ServerSyncUploadResponse {
+        struct Request: Encodable {
+            let action: String
+            let trashID: String
+        }
+        let body = try encoded(Request(action: "restoreTrash", trashID: trashID))
+        return try await send(path: "api/v1/sync/snapshot", method: "POST", body: body)
+    }
+
     private func encoded<T: Encodable>(_ value: T) throws -> Data {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -446,6 +493,7 @@ final class ServerSyncViewModel: ObservableObject {
     @Published var statusMessage = "尚未连接服务器"
     @Published var isBusy = false
     @Published var lastServerUpdate: String?
+    @Published var trashItems: [ServerSyncTrashItem] = []
 
     init() {
         let storedURL = UserDefaults.standard.string(forKey: Self.serverURLKey)
@@ -500,6 +548,24 @@ final class ServerSyncViewModel: ObservableObject {
             try snapshot.apply(to: context)
             self.lastServerUpdate = response.updatedAt
             self.statusMessage = "已拉取 \(snapshot.series.count) 部作品"
+        }
+    }
+
+    func refreshTrash() {
+        run("正在读取服务器回收站…") {
+            let response = try await self.client().listTrash()
+            self.trashItems = response.items
+            self.statusMessage = response.items.isEmpty
+                ? "服务器回收站为空"
+                : "回收站有 \(response.items.count) 项"
+        }
+    }
+
+    func restoreTrash(_ item: ServerSyncTrashItem, context: ModelContext) {
+        run("正在恢复作品…") {
+            try await AutomaticServerSyncCoordinator.shared.restoreTrash(item.id, context: context)
+            self.trashItems.removeAll { $0.id == item.id }
+            self.statusMessage = "作品已恢复"
         }
     }
 
@@ -569,9 +635,45 @@ struct ServerSyncView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+
+            Section("服务器回收站") {
+                Button {
+                    viewModel.refreshTrash()
+                } label: {
+                    Label("刷新回收站", systemImage: "arrow.clockwise")
+                }
+                .disabled(viewModel.isBusy)
+
+                if viewModel.trashItems.isEmpty {
+                    Text("没有可恢复的作品")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(viewModel.trashItems) { item in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(item.sourceSeriesID)
+                                    .font(.subheadline)
+                                    .lineLimit(1)
+                                Text("保留至 \(item.expiresAt)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("恢复") {
+                                viewModel.restoreTrash(item, context: modelContext)
+                            }
+                            .disabled(viewModel.isBusy)
+                        }
+                    }
+                }
+            }
         }
         .navigationTitle("服务器同步")
         .navigationBarTitleDisplayMode(.inline)
+        .task {
+            viewModel.refreshTrash()
+        }
     }
 }
 
